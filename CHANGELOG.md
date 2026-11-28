@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.23.0
-- Desktop OTA: `/v1/expo/<brand>/manifest` also serves the FluxWP desktop app's (Tauri) signed panel bundle. New platforms `macos` and `windows` (one publish can carry ios, android, macos and windows); the runtime is the Rust shell's fingerprint, so a bundle only reaches shells it fits. Channels, beta lists, *Promote to stable*, *Apply*, rollback and retention are the same as for mobile. New asset types: html, css, mjs, map, ico, avif, wasm, xml.
+- Desktop OTA: `/v1/expo/<brand>/manifest` also serves the FluxWP desktop app's (Tauri) signed panel bundle. New platforms `macos`, `windows` and `linux` (one publish can carry all five); the runtime is the Rust shell's fingerprint, so a bundle only reaches shells it fits. Channels, beta lists, *Promote to stable*, *Apply*, rollback and retention are the same as for mobile. New asset types: html, css, mjs, map, ico, avif, wasm, xml.
 - Assets are served with `Content-Security-Policy: default-src 'none'; sandbox`, so an uploaded HTML or SVG file never runs as a page on the update server's origin.
 - Panel: the section is now "OTA updates (mobile + desktop)".
 

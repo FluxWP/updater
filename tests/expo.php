@@ -315,6 +315,8 @@ try {
 	check( isset( $p['manifest'] ) && $mw === $p['manifest']['body'], 'Windows shell gets its own manifest' );
 	$p = parts( get( '/v1/expo/flux/manifest', array( 'expo-platform' => 'ios' ) + $hd ) );
 	check( ! isset( $p['manifest'] ), 'Mobile never receives a desktop bundle' );
+	$p = parts( get( '/v1/expo/flux/manifest', array( 'expo-platform' => 'linux' ) + $hd ) );
+	check( isset( $p['directive'] ) && ! isset( $p['manifest'] ), 'Linux is a valid platform; without a linux publish it gets no update' );
 	$raw = get( '/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html', array() );
 	check( $html === $raw, 'HTML launch asset served' );
 	check( Expo::is_client_path( '/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html' ), 'HTML asset path is a client path' );

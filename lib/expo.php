@@ -2,7 +2,7 @@
 /**
  * Expo Updates (protocol v1) — kendi barındırdığımız OTA sunucusu, EAS yok.
  *
- * Aynı uç masaüstü FluxApp'in (Tauri) panel paketini de sunar: platform macos/windows, runtime
+ * Aynı uç masaüstü FluxApp'in (Tauri) panel paketini de sunar: platform macos/windows/linux, runtime
  * kabuğun (Rust) parmak izi, launchAsset index.html, varlıkların key'i dist içindeki göreli yol.
  * Kabuk aynı protokolü konuşur ve aynı OTA sertifikasıyla doğrular (apps/desktop/src-tauri/src/ota.rs).
  *
@@ -39,10 +39,10 @@ final class Expo {
 	/** Cihazların gördüğü runtime kaydı en fazla bu sıklıkta yazılır (saniye). */
 	const SEEN_EVERY = 600;
 
-	const PLATFORMS = array( 'ios', 'android', 'macos', 'windows' );
+	const PLATFORMS = array( 'ios', 'android', 'macos', 'windows', 'linux' );
 
 	/** Masaüstü (Tauri) platformları: panel paketi, aynı kanal/beta/geri alma kuralları. */
-	const DESKTOP = array( 'macos', 'windows' );
+	const DESKTOP = array( 'macos', 'windows', 'linux' );
 
 	/** Seçili cihaz/kullanıcıların önce aldığı kanal. */
 	const BETA = 'beta';
@@ -162,7 +162,7 @@ final class Expo {
 		$protocol = (int) $protocol;
 		$platform = (string) ( $_SERVER['HTTP_EXPO_PLATFORM'] ?? ( $_GET['platform'] ?? '' ) );
 		if ( ! in_array( $platform, self::PLATFORMS, true ) ) {
-			throw new HttpError( 'Unsupported platform. Expected ios, android, macos or windows.', 400 );
+			throw new HttpError( 'Unsupported platform. Expected ios, android, macos, windows or linux.', 400 );
 		}
 		$runtime = (string) ( $_SERVER['HTTP_EXPO_RUNTIME_VERSION'] ?? ( $_GET['runtime-version'] ?? '' ) );
 		if ( ! self::valid_runtime( $runtime ) ) {

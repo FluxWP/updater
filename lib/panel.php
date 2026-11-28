@@ -1857,7 +1857,7 @@ var L = <?php echo json_encode( array(
 		?>
 		<div class="card" id="ota">
 			<h2><?php echo __( 'OTA güncellemeleri (mobil + masaüstü)' ); ?></h2>
-			<p class="small muted"><?php echo _f( 'Mobil uygulama (expo-updates) JS ve görsel güncellemelerini, masaüstü uygulaması (macos, windows) panel paketini mağazaya ya da yeni kuruluma gitmeden buradan alır. Uygulamadaki adres: <code>%s</code>. Güncellemeleri GitHub Actions imzalayıp yükler; imza anahtarı bu sunucuda durmaz.', $e( $this->server->base_url() . '/v1/expo/flux/manifest' ) ); ?></p>
+			<p class="small muted"><?php echo _f( 'Mobil uygulama (expo-updates) JS ve görsel güncellemelerini, masaüstü uygulaması (macos, windows, linux) panel paketini mağazaya ya da yeni kuruluma gitmeden buradan alır. Uygulamadaki adres: <code>%s</code>. Güncellemeleri GitHub Actions imzalayıp yükler; imza anahtarı bu sunucuda durmaz.', $e( $this->server->base_url() . '/v1/expo/flux/manifest' ) ); ?></p>
 			<h3><?php echo __( 'Yayın anahtarı' ); ?></h3>
 			<?php if ( ! empty( $args['new_ota_key'] ) ) : ?>
 				<p><?php echo __( '<b>Bu anahtar bir daha gösterilmez.</b> FluxWP/FluxWP deposunda Settings › Secrets › Actions altına <code>FLUX_OTA_PUBLISH_KEY</code> adıyla ekleyin.' ); ?></p>
