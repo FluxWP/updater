@@ -9,7 +9,7 @@
 
 namespace FLXUpdate;
 
-const VERSION = '1.22.0';
+const VERSION = '1.23.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -159,7 +159,7 @@ final class Server {
 				$this->route_fluxapp_download( $m[1], $m[2] );
 				return;
 			}
-			if ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/download/(macos|windows|windows-msi)$#', $path, $m ) ) {
+			if ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/download/(macos|windows|windows-msi|linux|linux-deb)$#', $path, $m ) ) {
 				$this->route_fluxapp_download_latest( $m[1], $m[2] );
 				return;
 			}
@@ -821,9 +821,9 @@ final class Server {
 
 	/**
 	 * Kanal: "-" içeren sürüm (0.3.0-beta.1) yalnız beta'da. GitHub pre-release işareti kanalı belirlemez.
-	 * $need: bu dosya türlerinden biri olan en yeni sürüm (dmg, tar, sig, exe, exe_sig, msi).
+	 * $need: bu dosya türlerinden biri olan en yeni sürüm (dmg, tar, sig, exe, exe_sig, msi, appimage, appimage_sig, deb).
 	 */
-	private function fluxapp_best( string $brand, bool $beta, $need = array( 'dmg', 'exe', 'msi' ) ): ?array {
+	private function fluxapp_best( string $brand, bool $beta, $need = array( 'dmg', 'exe', 'msi', 'appimage', 'deb' ) ): ?array {
 		$best = null;
 		foreach ( $this->fluxapp_releases() as $r ) {
 			if ( ! $beta && false !== strpos( $r['version'], '-' ) ) {
@@ -853,7 +853,7 @@ final class Server {
 		}
 		$assets = array();
 		foreach ( $best['brands'][ $brand ] as $kind => $a ) {
-			if ( 'sig' !== $kind && 'exe_sig' !== $kind ) {
+			if ( ! in_array( $kind, array( 'sig', 'exe_sig', 'appimage_sig' ), true ) ) {
 				$assets[ $kind ] = array( 'name' => $a['name'], 'size' => $a['size'], 'url' => $this->fluxapp_url( $best['tag'], $a['name'] ) );
 			}
 		}
@@ -879,6 +879,7 @@ final class Server {
 		$pair = array(
 			'darwin'  => array( 'tar', 'sig' ),
 			'windows' => array( 'exe', 'exe_sig' ),
+			'linux'   => array( 'appimage', 'appimage_sig' ),
 		)[ $target ] ?? null;
 		if ( ! $pair ) {
 			http_response_code( 204 );
@@ -950,11 +951,11 @@ final class Server {
 	}
 
 	/**
-	 * GET /v1/fluxapp/{marka}/download/{macos|windows|windows-msi}?channel=…: son kurulum dosyasına 302.
+	 * GET /v1/fluxapp/{marka}/download/{macos|windows|windows-msi|linux|linux-deb}?channel=…: son kurulum dosyasına 302.
 	 * Sitelerde ve fluxwp.com'da "İndir" düğmeleri bu kalıcı adresi kullanır.
 	 */
 	private function route_fluxapp_download_latest( string $brand, string $os ): void {
-		$kind = array( 'macos' => 'dmg', 'windows' => 'exe', 'windows-msi' => 'msi' )[ $os ];
+		$kind = array( 'macos' => 'dmg', 'windows' => 'exe', 'windows-msi' => 'msi', 'linux' => 'appimage', 'linux-deb' => 'deb' )[ $os ];
 		$best = $this->fluxapp_best( $brand, 'beta' === ( $_GET['channel'] ?? '' ), $kind );
 		if ( ! $best ) {
 			throw new HttpError( 'No release for this platform yet', 404 );
@@ -1000,7 +1001,7 @@ final class Server {
 			$brands = array();
 			foreach ( (array) ( $rel['assets'] ?? array() ) as $a ) {
 				$name = (string) ( $a['name'] ?? '' );
-				if ( ! preg_match( '/^fluxapp-([a-z0-9][a-z0-9-]*?)-[0-9][0-9A-Za-z.+-]*-(macos-universal\.dmg|macos-universal\.app\.tar\.gz|macos-universal\.app\.tar\.gz\.sig|windows-x64-setup\.exe|windows-x64-setup\.exe\.sig|windows-x64\.msi)$/', $name, $am ) ) {
+				if ( ! preg_match( '/^fluxapp-([a-z0-9][a-z0-9-]*?)-[0-9][0-9A-Za-z.+-]*-(macos-universal\.dmg|macos-universal\.app\.tar\.gz|macos-universal\.app\.tar\.gz\.sig|windows-x64-setup\.exe|windows-x64-setup\.exe\.sig|windows-x64\.msi|linux-x64\.AppImage|linux-x64\.AppImage\.sig|linux-x64\.deb)$/', $name, $am ) ) {
 					continue;
 				}
 				$kind                       = array(
@@ -1010,6 +1011,9 @@ final class Server {
 					'windows-x64-setup.exe'          => 'exe',
 					'windows-x64-setup.exe.sig'      => 'exe_sig',
 					'windows-x64.msi'                => 'msi',
+					'linux-x64.AppImage'             => 'appimage',
+					'linux-x64.AppImage.sig'         => 'appimage_sig',
+					'linux-x64.deb'                  => 'deb',
 				)[ $am[2] ];
 				$brands[ $am[1] ][ $kind ] = array( 'id' => (int) $a['id'], 'name' => $name, 'size' => (int) $a['size'] );
 			}

@@ -2,6 +2,10 @@
 /**
  * Expo Updates (protocol v1) — kendi barındırdığımız OTA sunucusu, EAS yok.
  *
+ * Aynı uç masaüstü FluxApp'in (Tauri) panel paketini de sunar: platform macos/windows/linux, runtime
+ * kabuğun (Rust) parmak izi, launchAsset index.html, varlıkların key'i dist içindeki göreli yol.
+ * Kabuk aynı protokolü konuşur ve aynı OTA sertifikasıyla doğrular (apps/desktop/src-tauri/src/ota.rs).
+ *
  * Uygulama (expo-updates) GET /v1/expo/<marka>/manifest ister; yanıt multipart/mixed:
  * imzalı manifest ya da yönerge (noUpdateAvailable / rollBackToEmbedded). Varlıklar
  * içerik adresli: GET /v1/expo/<marka>/assets/<sha256>.<uzantı>.
@@ -35,7 +39,10 @@ final class Expo {
 	/** Cihazların gördüğü runtime kaydı en fazla bu sıklıkta yazılır (saniye). */
 	const SEEN_EVERY = 600;
 
-	const PLATFORMS = array( 'ios', 'android' );
+	const PLATFORMS = array( 'ios', 'android', 'macos', 'windows', 'linux' );
+
+	/** Masaüstü (Tauri) platformları: panel paketi, aynı kanal/beta/geri alma kuralları. */
+	const DESKTOP = array( 'macos', 'windows', 'linux' );
 
 	/** Seçili cihaz/kullanıcıların önce aldığı kanal. */
 	const BETA = 'beta';
@@ -64,6 +71,14 @@ final class Expo {
 		'mp4'    => 'video/mp4',
 		'lottie' => 'application/json',
 		'txt'    => 'text/plain',
+		'html'   => 'text/html; charset=utf-8',
+		'css'    => 'text/css',
+		'mjs'    => 'application/javascript',
+		'map'    => 'application/json',
+		'ico'    => 'image/x-icon',
+		'avif'   => 'image/avif',
+		'wasm'   => 'application/wasm',
+		'xml'    => 'application/xml',
 	);
 
 	/** @var Server */
@@ -147,7 +162,7 @@ final class Expo {
 		$protocol = (int) $protocol;
 		$platform = (string) ( $_SERVER['HTTP_EXPO_PLATFORM'] ?? ( $_GET['platform'] ?? '' ) );
 		if ( ! in_array( $platform, self::PLATFORMS, true ) ) {
-			throw new HttpError( 'Unsupported platform. Expected either ios or android.', 400 );
+			throw new HttpError( 'Unsupported platform. Expected ios, android, macos, windows or linux.', 400 );
 		}
 		$runtime = (string) ( $_SERVER['HTTP_EXPO_RUNTIME_VERSION'] ?? ( $_GET['runtime-version'] ?? '' ) );
 		if ( ! self::valid_runtime( $runtime ) ) {
@@ -248,6 +263,8 @@ final class Expo {
 			header( 'Content-Length: ' . filesize( $file ) );
 			header( 'Cache-Control: public, max-age=31536000, immutable' );
 			header( 'X-Content-Type-Options: nosniff' );
+			// Varlıklar uygulama için veri; bu sunucunun origin'inde sayfa (html/svg) olarak çalışmasın.
+			header( "Content-Security-Policy: default-src 'none'; sandbox" );
 			header( 'ETag: "' . $hex . '"' );
 		}
 		if ( ! $head ) {
@@ -574,7 +591,7 @@ final class Expo {
 			throw new HttpError( 'Invalid channel', 400, 'bad_channel' );
 		}
 		$list = (array) ( $d['updates'] ?? array() );
-		if ( ! $list || count( $list ) > 2 ) {
+		if ( ! $list || count( $list ) > count( self::PLATFORMS ) ) {
 			throw new HttpError( 'Expected one update per platform', 400, 'bad_updates' );
 		}
 		$no_update = (array) ( $d['no_update'] ?? array() );
