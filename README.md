@@ -92,7 +92,7 @@ IP addresses are not written to the statistics or to `data/access.log`. A failed
 Choose **FluxWP desktop repository** under /admin › GitHub for `fluxapp-v<version>` releases. This is separate from the generic app repository (`v<version>`) and WordPress package repositories. For the official app, select `FluxWP/FluxWP`. Leaving it empty preserves the legacy first-private-repository fallback.
 
 - **Mobile/desktop app:** releases tagged `v<version>` in the app repository (panel › GitHub › App repository). File names decide the platform: `*windows*`, `*macos*`, `*.apk`, `*ios*`.
-- **FluxWP desktop:** `fluxapp-v<version>` releases in the package repository (or `FLX_UPDATE_FLUXAPP_REPO`). File names carry the brand: `fluxapp-<brand>-<version>-macos-universal.dmg`, `.app.tar.gz`, `.app.tar.gz.sig` and `fluxapp-<brand>-<version>-windows-x64-setup.exe`, `-setup.exe.sig`, `.msi` (uploaded by `fluxapp-desktop.yml` in FluxWP/FluxWP). The app asks the `tauri` endpoint and installs signed bundles in the background.
+- **FluxWP desktop:** `fluxapp-v<version>` releases in the package repository (or `FLX_UPDATE_FLUXAPP_REPO`). File names carry the brand: `fluxapp-<brand>-<version>-macos-universal.dmg`, `.app.tar.gz`, `.app.tar.gz.sig` and `fluxapp-<brand>-<version>-windows-x64-setup.exe`, `-setup.exe.sig`, `.msi`, `fluxapp-<brand>-<version>-linux-x64.AppImage`, `.AppImage.sig`, `-linux-x64.deb` (uploaded by `fluxapp-desktop.yml` in FluxWP/FluxWP). The app asks the `tauri` endpoint and installs signed bundles in the background.
 
 ### Mobile OTA updates: Expo (1.16.0)
 
