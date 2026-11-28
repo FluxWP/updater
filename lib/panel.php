@@ -1856,8 +1856,8 @@ var L = <?php echo json_encode( array(
 		$env_c = '' === $cert && '' !== (string) ( $this->config['ota_cert'] ?? '' );
 		?>
 		<div class="card" id="ota">
-			<h2><?php echo __( 'Mobil OTA güncellemeleri (Expo)' ); ?></h2>
-			<p class="small muted"><?php echo _f( 'Uygulama (expo-updates) JS ve görsel güncellemelerini mağazaya gitmeden buradan alır. Uygulamadaki adres: <code>%s</code>. Güncellemeleri GitHub Actions imzalayıp yükler; imza anahtarı bu sunucuda durmaz.', $e( $this->server->base_url() . '/v1/expo/flux/manifest' ) ); ?></p>
+			<h2><?php echo __( 'OTA güncellemeleri (mobil + masaüstü)' ); ?></h2>
+			<p class="small muted"><?php echo _f( 'Mobil uygulama (expo-updates) JS ve görsel güncellemelerini, masaüstü uygulaması (macos, windows) panel paketini mağazaya ya da yeni kuruluma gitmeden buradan alır. Uygulamadaki adres: <code>%s</code>. Güncellemeleri GitHub Actions imzalayıp yükler; imza anahtarı bu sunucuda durmaz.', $e( $this->server->base_url() . '/v1/expo/flux/manifest' ) ); ?></p>
 			<h3><?php echo __( 'Yayın anahtarı' ); ?></h3>
 			<?php if ( ! empty( $args['new_ota_key'] ) ) : ?>
 				<p><?php echo __( '<b>Bu anahtar bir daha gösterilmez.</b> FluxWP/FluxWP deposunda Settings › Secrets › Actions altına <code>FLUX_OTA_PUBLISH_KEY</code> adıyla ekleyin.' ); ?></p>
@@ -1939,7 +1939,7 @@ var L = <?php echo json_encode( array(
 				</table></div>
 				<?php $this->view_ota_beta( $brand, $b ); ?>
 			<?php endforeach; ?>
-			<p class="small muted"><?php echo __( 'Gömülü sürüme dönüş imza ister; GitHub Actions\'taki "Mobile OTA update" iş akışından action=rollback ile yapılır. Buradaki seçim geçmişteki imzalı bir güncellemeyi yeniden sunar.' ); ?></p>
+			<p class="small muted"><?php echo __( 'Gömülü sürüme dönüş imza ister; GitHub Actions\'taki "Mobile OTA update" ya da "Desktop OTA update" iş akışından action=rollback ile yapılır. Buradaki seçim geçmişteki imzalı bir güncellemeyi yeniden sunar.' ); ?></p>
 		</div>
 		<?php
 	}

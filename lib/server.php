@@ -9,7 +9,7 @@
 
 namespace FLXUpdate;
 
-const VERSION = '1.22.0';
+const VERSION = '1.23.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {

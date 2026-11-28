@@ -268,6 +268,57 @@ try {
 	check( ! $expo->promote( 'flux', 'android', $rt2 ), 'Promote needs a beta update' );
 	check( '' === Expo::norm_account( 'evil.test#0' ) && 'a.test#5' === Expo::norm_account( 'http://A.test/#5' ), 'Account normalization' );
 
+	// Desktop (Tauri) panel bundle: same protocol, platforms macos/windows, one publish for both.
+	$rtd   = 'desktop-0123456789abcdef01234567';
+	$html  = '<!doctype html><script type="module" src="./assets/index-1.js"></script>';
+	$js    = 'console.log(1)';
+	foreach ( array( $html, $js ) as $f ) {
+		post( '/v1/expo/flux/assets/' . hash( 'sha256', $f ), $f, $KEY );
+	}
+	$dm = static function ( string $id ) use ( $rtd, $html, $js ): string {
+		return json_encode(
+			array(
+				'id'             => $id,
+				'createdAt'      => '2026-11-28T10:00:00.000Z',
+				'runtimeVersion' => $rtd,
+				'launchAsset'    => array( 'hash' => Expo::b64url( hash( 'sha256', $html, true ) ), 'key' => 'index.html', 'contentType' => 'text/html', 'url' => 'https://u.test/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html' ),
+				'assets'         => array( array( 'hash' => Expo::b64url( hash( 'sha256', $js, true ) ), 'key' => 'assets/index-1.js', 'contentType' => 'application/javascript', 'url' => 'https://u.test/v1/expo/flux/assets/' . hash( 'sha256', $js ) . '.js' ) ),
+				'metadata'       => array( 'bundle' => 'x' ),
+				'extra'          => new stdClass(),
+			),
+			JSON_UNESCAPED_SLASHES
+		);
+	};
+	$idm = '90000000-2222-4333-8444-555555555555';
+	$idw = '91000000-2222-4333-8444-555555555555';
+	$mm  = $dm( $idm );
+	$mw  = $dm( $idw );
+	Settings::update( $dir, array( 'lockdown' => false ) );
+	[ $c, $r ] = post(
+		'/v1/expo/flux/publish',
+		json_encode(
+			array(
+				'channel' => 'production',
+				'updates' => array(
+					array( 'platform' => 'macos', 'runtime' => $rtd, 'manifest' => $mm, 'signature' => sig( $mm, $pk ) ),
+					array( 'platform' => 'windows', 'runtime' => $rtd, 'manifest' => $mw, 'signature' => sig( $mw, $pk ) ),
+				),
+			)
+		),
+		$KEY
+	);
+	check( 200 === $c && 2 === count( $r['updates'] ), 'Desktop bundle published for macos and windows in one call' );
+	$hd = array( 'expo-protocol-version' => '1', 'expo-platform' => 'macos', 'expo-runtime-version' => $rtd, 'expo-channel-name' => 'production' );
+	$p  = parts( get( '/v1/expo/flux/manifest', $hd ) );
+	check( isset( $p['manifest'] ) && $mm === $p['manifest']['body'], 'macOS shell gets its signed panel bundle' );
+	$p = parts( get( '/v1/expo/flux/manifest', array( 'expo-platform' => 'windows' ) + $hd ) );
+	check( isset( $p['manifest'] ) && $mw === $p['manifest']['body'], 'Windows shell gets its own manifest' );
+	$p = parts( get( '/v1/expo/flux/manifest', array( 'expo-platform' => 'ios' ) + $hd ) );
+	check( ! isset( $p['manifest'] ), 'Mobile never receives a desktop bundle' );
+	$raw = get( '/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html', array() );
+	check( $html === $raw, 'HTML launch asset served' );
+	check( Expo::is_client_path( '/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html' ), 'HTML asset path is a client path' );
+
 	// Lockdown stops devices, not CI publishing.
 	Settings::update( $dir, array( 'lockdown' => true ) );
 	$out = get( '/v1/expo/flux/manifest', $h );
