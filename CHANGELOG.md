@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.24.0
+- Package ownership: a package is served only from the repository that owns it. Until now every source repository could publish any slug and the highest version won, so anyone who could release in one source repository could ship an "update" for a package that lives in another. The owner is recorded in `data/owners.json` the first time the package is read (on upgrade: the repository that serves it today). A release of the same slug from another repository, whatever its version and whether that repository is public or private, is left out of checks, downloads, signatures, rollback versions and previews.
+- Panel: such releases are listed under Packages with a warning at the top of the page, and *Make this repository the owner* moves the package by hand. After moving a package to another repository, press it once; nothing else changes the owner. Admin API: action `set_owner` (`slug`, `repo`); `settings` returns `pkg_owners` and `owner_conflicts`.
+- A blocked release is written to `data/access.log` once as `owner-block`. Owners are learned only from a complete read: when a repository cannot be reached nothing is recorded, and its packages stay with it. A repository removed from the sources frees its packages.
+- The 1.12.1 rule is kept for packages without a recorded owner: a private repository's copy hides the public one.
+
 ## 1.23.0
 - Desktop OTA: `/v1/expo/<brand>/manifest` also serves the FluxWP desktop app's (Tauri) signed panel bundle. New platforms `macos`, `windows` and `linux` (one publish can carry all five); the runtime is the Rust shell's fingerprint, so a bundle only reaches shells it fits. Channels, beta lists, *Promote to stable*, *Apply*, rollback and retention are the same as for mobile. New asset types: html, css, mjs, map, ico, avif, wasm, xml.
 - Assets are served with `Content-Security-Policy: default-src 'none'; sandbox`, so an uploaded HTML or SVG file never runs as a page on the update server's origin.

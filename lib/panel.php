@@ -214,6 +214,8 @@ final class Panel {
 			'switch'        => array( __( 'Dağıtım ayarı kaydedildi.' ), 'ok' ),
 			'pkgmeta'       => array( __( 'Paketlerin kurulum sihirbazındaki yeri kaydedildi.' ), 'ok' ),
 			'cats'          => array( __( 'Kurulum sihirbazı kategorileri kaydedildi.' ), 'ok' ),
+			'owner'         => array( __( 'Paketin sahibi değiştirildi. Bundan sonra yalnız o depodaki sürümler dağıtılır.' ), 'ok' ),
+			'owner_bad'     => array( __( 'Sahip değiştirilemedi: paket adı geçersiz ya da depo kaynak listesinde yok.' ), 'err' ),
 			'georule'       => array( __( 'Ülke erişimi kaydedildi.' ), 'ok' ),
 			'geodb'         => array( __( 'Ülke veritabanı güncellendi.' ), 'ok' ),
 			'geodel'        => array( __( 'Ülke veritabanı silindi.' ), 'ok' ),
@@ -547,6 +549,16 @@ final class Panel {
 				return;
 			case 'save_categories':
 				$this->do_save_categories();
+				return;
+			case 'set_owner':
+				$slug = strtolower( trim( (string) ( $_POST['slug'] ?? '' ) ) );
+				$repo = trim( (string) ( $_POST['repo'] ?? '' ) );
+				if ( ! $this->server->set_owner( $slug, $repo ) ) {
+					$this->redirect( 'owner_bad', array(), 'packages' );
+					return;
+				}
+				$this->server_log( 'package owner: ' . $slug . ' -> ' . $repo );
+				$this->redirect( 'owner', array(), 'packages' );
 				return;
 			case 'change_password':
 				$p1 = (string) ( $_POST['password'] ?? '' );
@@ -1510,6 +1522,10 @@ var L = <?php echo json_encode( array(
 		if ( 'off' !== (string) $this->config['geo_mode'] && ! $this->server->geo()->status()['ok'] ) {
 			echo '<div class="banner warn"><b>' . $e( __( 'Ülke erişimi açık ama ülke veritabanı yok.' ) ) . '</b> ' . $e( 'allow' === $this->config['geo_mode'] ? __( 'Ülkesi bilinmeyen istekler engelleniyor.' ) : __( 'Kural yalnız Cloudflare arkasındaki isteklerde çalışır.' ) ) . ' <a href="#security">' . $e( __( 'Güvenlik' ) ) . '</a></div>';
 		}
+		$conflicts = $this->server->owner_conflicts();
+		if ( $conflicts ) {
+			echo '<div class="banner warn"><b>' . $e( _f( '%d paket sahibi olmayan bir depodan yayınlandı.', count( $conflicts ) ) ) . '</b> ' . $e( __( 'Bu sürümler dağıtılmıyor; paketin sahibini kontrol edin.' ) ) . ' <a href="#packages">' . $e( __( 'Paketler' ) ) . '</a></div>';
+		}
 
 		// Yeni üretilen anahtar: yalnız bu yanıtta görünür.
 		if ( ! empty( $args['new_key'] ) ) {
@@ -1704,6 +1720,23 @@ var L = <?php echo json_encode( array(
 				<p class="muted"><?php echo __( 'Paket yok. Depoları ve (private depo için) GitHub token\'ı girin; depoda release yoksa bir pakete sürüm çıkın.' ); ?></p>
 			<?php else : ?>
 			<?php $cats = CatalogMeta::categories( $this->config ); ?>
+			<?php if ( $conflicts ) : ?>
+				<div class="banner warn">
+					<b><?php echo __( 'Sahibi olmayan depodan gelen sürümler dağıtılmıyor' ); ?></b>
+					<p class="small"><?php echo __( 'Bir paketi yalnız sahibi depo dağıtır. Aşağıdaki depolar başka bir deponun paketiyle aynı adda sürüm çıkardı; bu sürümler hiçbir siteye gitmez. Paketi o depoya siz taşıdıysanız sahibini değiştirin; taşımadıysanız o depoyu ve yazma yetkisi olanları kontrol edin.' ); ?></p>
+					<div class="table-wrap"><table>
+						<tr><th><?php echo __( 'Paket' ); ?></th><th><?php echo __( 'Sahibi' ); ?></th><th><?php echo __( 'Dağıtılmayan' ); ?></th><th></th></tr>
+						<?php foreach ( $conflicts as $c ) : ?>
+							<tr>
+								<td><b><?php echo $e( $c['slug'] ); ?></b></td>
+								<td class="small"><?php echo $e( $c['owner'] ); ?></td>
+								<td class="small"><?php echo $e( $c['repo'] ); ?> · <?php echo $e( $c['version'] ); ?> · <?php echo $e( str_replace( 'T', ' ', substr( $c['published_at'], 0, 16 ) ) ); ?></td>
+								<td><form method="post" class="inline" onsubmit="return confirm(<?php echo $e( json_encode( _f( '%1$s paketinin sahibi %2$s olsun mu? Siteler bundan sonra bu paketi yalnız o depodan alır.', $c['slug'], $c['repo'] ), JSON_UNESCAPED_UNICODE ) ); ?>)"><?php echo $this->hidden( 'set_owner' ); ?><input type="hidden" name="slug" value="<?php echo $e( $c['slug'] ); ?>"><input type="hidden" name="repo" value="<?php echo $e( $c['repo'] ); ?>"><button class="btn sec sm"><?php echo __( 'Sahibi bu depo yap' ); ?></button></form></td>
+							</tr>
+						<?php endforeach; ?>
+					</table></div>
+				</div>
+			<?php endif; ?>
 			<p class="small muted"><?php echo __( 'Configure wizard placement here. Package descriptions, icons and images are synchronized from GitHub below.' ); ?></p>
 			<form method="post">
 			<?php echo $this->hidden( 'save_pkg_meta' ); ?>

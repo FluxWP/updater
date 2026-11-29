@@ -115,9 +115,18 @@ Self-hosted [Expo Updates protocol v1](https://docs.expo.dev/technical-specs/exp
 
 The key reaches every setting and statistic, except creating manager keys and uploading the country database file; those stay on /admin. Delete a key on /admin to cut its access at once. Actions over the key are written to `data/access.log` as `manager:<name>`. The admin API keeps working during an emergency stop and ignores country rules.
 
+### Package ownership (1.24.0)
+
+A package is served only from the repository that owns it. The owner is recorded in `data/owners.json` the first time the package is read; on upgrade that is the repository serving it today. If another source repository publishes a release with the same slug, that release is not served at all, whatever its version: not in checks, downloads, signatures, rollback versions or previews. This keeps write access to one repository from becoming a way to ship updates for packages that live in another.
+
+- /admin shows a warning and lists such releases under **Packages**. If you moved the package to that repository yourself, press *Make this repository the owner*; if you did not, review that repository and who can write to it. Admin API: action `set_owner` (`slug`, `repo`); `settings` returns `pkg_owners` and `owner_conflicts`.
+- Moving a package between repositories therefore takes one click on /admin. Until then the old repository's releases keep being served.
+- A blocked release is logged once in `data/access.log` as `owner-block`. Owners are recorded only when every repository was read; a repository that is removed from the sources frees its packages.
+- Release signatures bind the slug, version and file, not the repository. Ownership is what ties a slug to a repository on this server.
+
 ### Package moved to a private repository (1.12.1)
 
-When a slug has releases in a private repository, its old releases in a public repository are ignored: the package no longer installs without a key, only the private copy is offered to keys that allow it. To keep such a package keyless, add its slug to *Public packages*.
+When a slug has releases in a private repository, its old releases in a public repository are ignored: the package no longer installs without a key, only the private copy is offered to keys that allow it. To keep such a package keyless, add its slug to *Public packages*. Since 1.24.0 this applies while the package has no recorded owner; once the public repository owns it, set the private repository as owner on /admin (see *Package ownership*).
 
 ### Site address and country (1.10.2)
 

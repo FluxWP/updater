@@ -112,9 +112,18 @@ FluxWP mobil uygulaması için EAS Update yerine kendi barındırdığımız Exp
 
 Anahtar tüm ayarlara ve istatistiklere erişir; yönetici anahtarı üretme ve ülke veritabanı dosyası yükleme /admin'de kalır. /admin'de anahtarı silince erişim hemen kesilir. Anahtarla yapılan işlemler `data/access.log`'a `manager:<ad>` olarak yazılır. Yönetici API'si acil durdurmada da çalışır, ülke kuralına takılmaz.
 
+### Paket sahipliği (1.24.0)
+
+Bir paketi yalnız sahibi depo dağıtır. Sahip, paket ilk okunduğunda `data/owners.json` dosyasına yazılır; güncellemede bu, paketi bugün dağıtan depodur. Başka bir kaynak depo aynı slug'la sürüm çıkarırsa o sürüm, numarası ne olursa olsun hiç dağıtılmaz: kontrolde, indirmede, imzada, geri alma sürümlerinde ve tanıtımda yoktur. Böylece bir depoya yazma yetkisi, başka depodaki paketlere güncelleme gönderme yolu olmaz.
+
+- /admin uyarı gösterir ve bu sürümleri **Paketler** altında listeler. Paketi o depoya siz taşıdıysanız *Sahibi bu depo yap*'a basın; taşımadıysanız o depoyu ve yazma yetkisi olanları kontrol edin. Yönetici API'si: `set_owner` işlemi (`slug`, `repo`); `settings` yanıtında `pkg_owners` ve `owner_conflicts`.
+- Yani bir paketi depolar arasında taşımak /admin'de tek tık ister. O zamana kadar eski deponun sürümleri dağıtılmaya devam eder.
+- Engellenen sürüm `data/access.log` dosyasına bir kez `owner-block` olarak yazılır. Sahipler yalnız bütün depolar okunduğunda kaydedilir; kaynaklardan çıkarılan deponun paketleri serbest kalır.
+- Paket imzası slug, sürüm ve dosyaya bağlıdır, depoya değil. Slug'ı bu sunucuda bir depoya bağlayan şey sahipliktir.
+
 ### Private depoya taşınan paket (1.12.1)
 
-Bir slug'ın private depoda release'i varsa public depodaki eski release'leri yok sayılır: paket artık anahtarsız kurulmaz, yalnız private kopyası izinli anahtarlara sunulur. Anahtarsız kalması isteniyorsa slug *Herkese açık paketler* listesine yazılır.
+Bir slug'ın private depoda release'i varsa public depodaki eski release'leri yok sayılır: paket artık anahtarsız kurulmaz, yalnız private kopyası izinli anahtarlara sunulur. Anahtarsız kalması isteniyorsa slug *Herkese açık paketler* listesine yazılır. 1.24.0'dan beri bu kural paketin kayıtlı sahibi yokken geçerlidir; paketin sahibi public depoysa /admin'de private depoyu sahip yapın (bkz. *Paket sahipliği*).
 
 ### Site adresi ve ülke (1.10.2)
 

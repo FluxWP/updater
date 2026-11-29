@@ -361,6 +361,14 @@ final class AdminApi {
 			}
 			$out['pkg_meta'] = $meta;
 		}
+		// Paket sahipliği (sunucu 1.24.0+): kayıtlı sahipler ve sahibi olmayan depodan gelen sürümler.
+		$out['pkg_owners']      = array_map(
+			static function ( $o ) {
+				return array( 'repo' => (string) ( $o['repo'] ?? '' ), 'at' => (int) ( $o['at'] ?? 0 ), 'by' => (string) ( $o['by'] ?? 'auto' ) );
+			},
+			$this->server->owners()
+		);
+		$out['owner_conflicts'] = $this->server->owner_conflicts();
 		return $out;
 	}
 
