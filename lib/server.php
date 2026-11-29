@@ -9,7 +9,7 @@
 
 namespace FLXUpdate;
 
-const VERSION = '1.23.0';
+const VERSION = '1.24.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -34,6 +34,9 @@ final class Server {
 
 	/** @var string */
 	private $data_dir;
+
+	/** @var array|null Kayıtlı paket sahipleri (istek boyunca). */
+	private $owners = null;
 
 	/** Başarısız katalog yenilemesinden sonra GitHub yeniden denenmeden beklenen süre (saniye). */
 	const RELEASE_BACKOFF = 30;
@@ -1847,7 +1850,7 @@ final class Server {
 		$lock = $this->open_release_lock();
 		if ( ! $lock ) {
 			if ( $this->releases_usable( $cache ) ) {
-				return self::drop_shadowed( (array) $cache['items'] );
+				return $this->owned( (array) $cache['items'] );
 			}
 			throw new HttpError( 'Release list unavailable', 503 );
 		}
@@ -1856,7 +1859,7 @@ final class Server {
 			$owned = flock( $lock, LOCK_EX | LOCK_NB );
 			if ( ! $owned ) {
 				if ( $this->releases_usable( $cache ) ) {
-					return self::drop_shadowed( (array) $cache['items'] );
+					return $this->owned( (array) $cache['items'] );
 				}
 				$deadline = microtime( true ) + self::RELEASE_WAIT;
 				while ( microtime( true ) < $deadline ) {
@@ -1874,7 +1877,7 @@ final class Server {
 				if ( ! $owned ) {
 					$cache = $this->read_json( $file );
 					if ( $this->releases_usable( $cache ) ) {
-						return self::drop_shadowed( (array) $cache['items'] );
+						return $this->owned( (array) $cache['items'] );
 					}
 					throw new HttpError( 'Release list unavailable', 503 );
 				}
@@ -1901,7 +1904,7 @@ final class Server {
 	public function releases_stale_ok(): array {
 		$cache = $this->read_json( $this->data_dir . '/releases.json' );
 		if ( $this->releases_usable( $cache ) ) {
-			return self::drop_shadowed( (array) $cache['items'] );
+			return $this->owned( (array) $cache['items'] );
 		}
 		return $this->releases();
 	}
@@ -1953,11 +1956,11 @@ final class Server {
 	/** Taze liste ya da backoff içindeki eski liste. Yenilemek gerekiyorsa null. */
 	private function release_result( array $cache, string $sig ): ?array {
 		if ( $this->releases_fresh( $cache, $sig ) ) {
-			return self::drop_shadowed( (array) $cache['items'] );
+			return $this->owned( (array) $cache['items'] );
 		}
 		if ( $this->releases_backing_off( $cache, $sig ) ) {
 			if ( $this->releases_usable( $cache ) ) {
-				return self::drop_shadowed( (array) $cache['items'] );
+				return $this->owned( (array) $cache['items'] );
 			}
 			throw new HttpError( 'Release list unavailable', 502 );
 		}
@@ -2059,7 +2062,7 @@ final class Server {
 				$cache['fail_until'] = time() + self::RELEASE_BACKOFF;
 				$cache['errors']     = $errors;
 				$this->write_json( $file, $cache );
-				return self::drop_shadowed( (array) $cache['items'] );
+				return $this->owned( (array) $cache['items'] );
 			}
 			$this->write_json(
 				$file,
@@ -2075,35 +2078,240 @@ final class Server {
 		}
 
 		$this->write_json( $file, array( 'at' => time(), 'sig' => $sig, 'items' => $items, 'errors' => $errors, 'etags' => array_filter( $etags ), 'full_at' => $fulls ) );
-		return self::drop_shadowed( $items );
+		if ( ! $errors ) {
+			$this->learn_owners( $items );
+		}
+		return $this->owned( $items );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Paket sahipliği: bir paketi yalnız sahibi depo dağıtır              */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Her paketin sahibi depo. Kayıtlı sahip (data/owners.json) kaynak depolar arasındaysa odur:
+	 * başka bir depo aynı slug'ı hangi sürümle yayınlarsa yayınlasın dağıtılmaz. Kayıt yoksa paketi
+	 * yayınlayan depolardan önce private olan, sonra ilk yayınlayan seçilir (ilk kurulumda bugünkü
+	 * "private depo public kopyayı gizler" davranışı korunur). Sahip yalnız panelden değişir.
+	 *
+	 * @param array[]       $items  releases() ham öğeleri
+	 * @param array         $owners slug => { repo, at, by }
+	 * @param string[]|null $repos  Kaynak depolar; verilirse listede olmayan depoya ait kayıt yok sayılır.
+	 * @return array<string,string> slug => owner/repo
+	 */
+	public static function resolve_owners( array $items, array $owners, ?array $repos = null ): array {
+		$known = null;
+		if ( null !== $repos ) {
+			$known = array();
+			foreach ( $repos as $r ) {
+				$known[ strtolower( (string) $r ) ] = true;
+			}
+		}
+		$out  = array();
+		$cand = array();
+		foreach ( $items as $r ) {
+			if ( ! is_array( $r ) || ! isset( $r['slug'] ) || '' === (string) ( $r['repo'] ?? '' ) ) {
+				continue;
+			}
+			$slug = (string) $r['slug'];
+			$repo = (string) $r['repo'];
+			$key  = strtolower( $repo );
+			$at   = (string) ( $r['published_at'] ?? '' );
+			if ( ! isset( $cand[ $slug ][ $key ] ) ) {
+				$cand[ $slug ][ $key ] = array( 'repo' => $repo, 'public' => ! empty( $r['public'] ), 'first' => $at );
+			} elseif ( '' !== $at && ( '' === $cand[ $slug ][ $key ]['first'] || strcmp( $at, $cand[ $slug ][ $key ]['first'] ) < 0 ) ) {
+				$cand[ $slug ][ $key ]['first'] = $at;
+			}
+		}
+		foreach ( $owners as $slug => $o ) {
+			$repo = is_array( $o ) ? (string) ( $o['repo'] ?? '' ) : '';
+			if ( '' !== $repo && ( null === $known || isset( $known[ strtolower( $repo ) ] ) ) ) {
+				$out[ (string) $slug ] = $repo;
+			}
+		}
+		foreach ( $cand as $slug => $list ) {
+			if ( isset( $out[ $slug ] ) ) {
+				continue;
+			}
+			$best = null;
+			foreach ( $list as $c ) {
+				if ( null === $best ) {
+					$best = $c;
+					continue;
+				}
+				if ( $c['public'] !== $best['public'] ) {
+					$best = $c['public'] ? $best : $c;
+					continue;
+				}
+				if ( '' !== $c['first'] && ( '' === $best['first'] || strcmp( $c['first'], $best['first'] ) < 0 ) ) {
+					$best = $c;
+				}
+			}
+			$out[ (string) $slug ] = $best['repo'];
+		}
+		return $out;
 	}
 
 	/**
-	 * Bir paket private depoya taşındıysa public depoda kalan eski release'leri yok sayılır:
-	 * paket anahtarsız inmez, yalnız private kopyası (anahtara tanımlıysa) dağıtılır.
-	 * Anahtarsız açmak için slug "Herkese açık paketler" listesine yazılır.
+	 * Yalnız sahibi depodan gelen release'ler. Sahibi olmayan deponun aynı slug'la çıkardığı sürüm
+	 * (public ya da private) listeye girmez: kontrol, indirme, imza ve tanıtım onu görmez.
 	 *
-	 * @param array[] $items releases() öğeleri
+	 * @param array[]              $items releases() ham öğeleri
+	 * @param array<string,string> $map   resolve_owners() çıktısı
 	 * @return array[]
 	 */
-	public static function drop_shadowed( array $items ): array {
-		$private = array();
-		foreach ( $items as $r ) {
-			if ( is_array( $r ) && empty( $r['public'] ) && isset( $r['slug'] ) ) {
-				$private[ (string) $r['slug'] ] = true;
-			}
-		}
-		if ( ! $private ) {
-			return $items;
-		}
+	public static function owned_only( array $items, array $map ): array {
 		return array_values(
 			array_filter(
 				$items,
-				static function ( $r ) use ( $private ) {
-					return ! ( is_array( $r ) && ! empty( $r['public'] ) && isset( $private[ (string) ( $r['slug'] ?? '' ) ] ) );
+				static function ( $r ) use ( $map ) {
+					if ( ! is_array( $r ) || ! isset( $r['slug'] ) ) {
+						return true;
+					}
+					$owner = (string) ( $map[ (string) $r['slug'] ] ?? '' );
+					return '' === $owner || strtolower( $owner ) === strtolower( (string) ( $r['repo'] ?? '' ) );
 				}
 			)
 		);
+	}
+
+	/** Kaynak depoların adları (private + public). */
+	private function repo_names(): array {
+		$out = array();
+		foreach ( $this->repos() as $src ) {
+			$out[] = $src['repo'];
+		}
+		return $out;
+	}
+
+	private function owners_file(): string {
+		return $this->data_dir . '/owners.json';
+	}
+
+	/** Kayıtlı paket sahipleri: slug => { repo, at, by: auto|panel }. */
+	public function owners(): array {
+		if ( null === $this->owners ) {
+			$data         = $this->read_json( $this->owners_file() );
+			$this->owners = is_array( $data['owners'] ?? null ) ? $data['owners'] : array();
+		}
+		return $this->owners;
+	}
+
+	private function owned( array $items ): array {
+		return self::owned_only( $items, self::resolve_owners( $items, $this->owners(), $this->repo_names() ) );
+	}
+
+	/**
+	 * Depolar eksiksiz okunduktan sonra: sahibi olmayan paketlerin sahibi kaydedilir, sahibi
+	 * olmayan depodan gelen sürümler erişim günlüğüne bir kez "owner-block" olarak yazılır.
+	 * Bir depo okunamadıysa çağrılmaz: geçici bir hata yüzünden paket yanlış depoya yazılmaz.
+	 */
+	private function learn_owners( array $items ): void {
+		$file = $this->owners_file();
+		$this->with_lock(
+			$file,
+			function () use ( $file, $items ) {
+				$data    = $this->read_json( $file );
+				$owners  = is_array( $data['owners'] ?? null ) ? $data['owners'] : array();
+				$seen    = is_array( $data['blocked'] ?? null ) ? $data['blocked'] : array();
+				$map     = self::resolve_owners( $items, $owners, $this->repo_names() );
+				$changed = false;
+				foreach ( $map as $slug => $repo ) {
+					if ( ! isset( $owners[ $slug ]['repo'] ) || strtolower( (string) $owners[ $slug ]['repo'] ) !== strtolower( $repo ) ) {
+						$owners[ $slug ] = array( 'repo' => $repo, 'at' => time(), 'by' => 'auto' );
+						$changed         = true;
+					}
+				}
+				$blocked = array();
+				foreach ( self::blocked_releases( $items, $map ) as $b ) {
+					$key             = $b['slug'] . '|' . strtolower( $b['repo'] );
+					$blocked[ $key ] = (int) ( $seen[ $key ] ?? time() );
+					if ( ! isset( $seen[ $key ] ) ) {
+						$this->log( 'owner-block', $b['slug'] . ' ' . $b['version'] . ' ' . $b['repo'] . ' (owner ' . $b['owner'] . ')' );
+					}
+				}
+				ksort( $blocked );
+				ksort( $seen );
+				if ( $changed || $blocked !== $seen ) {
+					$this->write_json( $file, array( 'owners' => $owners, 'blocked' => $blocked ) );
+				}
+				$this->owners = $owners;
+			}
+		);
+	}
+
+	/**
+	 * Sahibi olmayan depodan gelen paketler: slug + depo başına en yüksek sürüm.
+	 *
+	 * @param array[]              $items releases() ham öğeleri
+	 * @param array<string,string> $map   resolve_owners() çıktısı
+	 * @return array[] { slug, repo, owner, version, public, published_at }
+	 */
+	public static function blocked_releases( array $items, array $map ): array {
+		$out = array();
+		foreach ( $items as $r ) {
+			if ( ! is_array( $r ) || ! isset( $r['slug'] ) ) {
+				continue;
+			}
+			$slug  = (string) $r['slug'];
+			$repo  = (string) ( $r['repo'] ?? '' );
+			$owner = (string) ( $map[ $slug ] ?? '' );
+			if ( '' === $owner || '' === $repo || strtolower( $owner ) === strtolower( $repo ) ) {
+				continue;
+			}
+			$key = $slug . '|' . strtolower( $repo );
+			$ver = (string) ( $r['version'] ?? '' );
+			if ( ! isset( $out[ $key ] ) || version_compare( $ver, $out[ $key ]['version'], '>' ) ) {
+				$out[ $key ] = array(
+					'slug'         => $slug,
+					'repo'         => $repo,
+					'owner'        => $owner,
+					'version'      => $ver,
+					'public'       => ! empty( $r['public'] ),
+					'published_at' => (string) ( $r['published_at'] ?? '' ),
+				);
+			}
+		}
+		ksort( $out );
+		return array_values( $out );
+	}
+
+	/** Paneldeki uyarı: önbellekteki listede sahibi olmayan depodan gelen paketler. GitHub'a gitmez. */
+	public function owner_conflicts(): array {
+		$items = (array) ( $this->read_json( $this->data_dir . '/releases.json' )['items'] ?? array() );
+		return self::blocked_releases( $items, self::resolve_owners( $items, $this->owners(), $this->repo_names() ) );
+	}
+
+	/**
+	 * Paketin sahibini elle değiştirir (paket başka depoya taşındığında). Depo kaynak listesinde olmalı.
+	 */
+	public function set_owner( string $slug, string $repo ): bool {
+		if ( ! preg_match( '/^[a-z0-9][a-z0-9-]{0,63}$/D', $slug ) ) {
+			return false;
+		}
+		$match = '';
+		foreach ( $this->repo_names() as $r ) {
+			if ( strtolower( $r ) === strtolower( $repo ) ) {
+				$match = $r;
+			}
+		}
+		if ( '' === $match ) {
+			return false;
+		}
+		$file = $this->owners_file();
+		$this->with_lock(
+			$file,
+			function () use ( $file, $slug, $match ) {
+				$data                    = $this->read_json( $file );
+				$data['owners']          = is_array( $data['owners'] ?? null ) ? $data['owners'] : array();
+				$data['owners'][ $slug ] = array( 'repo' => $match, 'at' => time(), 'by' => 'panel' );
+				$data['blocked']         = is_array( $data['blocked'] ?? null ) ? $data['blocked'] : array();
+				$this->write_json( $file, $data );
+				$this->owners = $data['owners'];
+			}
+		);
+		$this->log( 'owner', $slug . ' ' . $match );
+		return true;
 	}
 
 	/** Son okumada hata veren depolar: repo => hata. */

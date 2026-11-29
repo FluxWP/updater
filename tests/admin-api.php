@@ -91,6 +91,25 @@ try {
 	same( $s['github']['webhook_secret_set'], true, 'Settings must report that a webhook secret exists' );
 	same( $s['github']['webhook_secret_hint'], substr( $once, -4 ), 'Settings must return only a hint' );
 
+	// Package ownership: settings list owners and blocked releases, set_owner moves a package by hand.
+	Settings::update( $dir, array( 'repo' => 'Org/extras, Org/school', 'github_token' => 'test-token' ) );
+	$row = static function ( string $version, string $repo ): array {
+		return array( 'slug' => 'extra-plugin', 'version' => $version, 'repo' => $repo, 'public' => false, 'asset_id' => 1, 'prerelease' => false, 'type' => 'plugin', 'name' => 'Extra', 'size' => 10, 'published_at' => '2026-02-01T10:00:00Z' );
+	};
+	file_put_contents(
+		$dir . '/releases.json',
+		json_encode( array( 'at' => time(), 'sig' => md5( json_encode( ( new Server( load_config( $dir ) ) )->repos() ) ), 'items' => array( $row( '0.3.0', 'Org/extras' ), $row( '9.0.0', 'Org/school' ) ) ) )
+	);
+	file_put_contents( $dir . '/owners.json', json_encode( array( 'owners' => array( 'extra-plugin' => array( 'repo' => 'Org/extras', 'at' => 1, 'by' => 'auto' ) ), 'blocked' => array() ) ) );
+	list( $code, $s ) = call( $dir, 'GET', 'settings', $key );
+	same( array( $s['pkg_owners']['extra-plugin']['repo'], $s['owner_conflicts'][0]['repo'], $s['owner_conflicts'][0]['version'] ), array( 'Org/extras', 'Org/school', '9.0.0' ), 'Settings list the owner and the blocked release' );
+	list( $code, $r ) = call( $dir, 'POST', 'action', $key, array( 'action' => 'set_owner', 'slug' => 'extra-plugin', 'repo' => 'Other/repo' ) );
+	same( array( $code, $r['ok'], $r['code'] ), array( 422, false, 'owner_bad' ), 'A repository that is not a source cannot become the owner' );
+	list( $code, $r ) = call( $dir, 'POST', 'action', $key, array( 'action' => 'set_owner', 'slug' => 'extra-plugin', 'repo' => 'Org/school' ) );
+	same( array( $code, $r['ok'], $r['code'] ), array( 200, true, 'owner' ), 'The owner can be changed over the API' );
+	list( $code, $s ) = call( $dir, 'GET', 'settings', $key );
+	same( array( $s['pkg_owners']['extra-plugin']['repo'], $s['pkg_owners']['extra-plugin']['by'], $s['owner_conflicts'][0]['repo'] ), array( 'Org/school', 'panel', 'Org/extras' ), 'After the change the old repository is the blocked one' );
+
 	call( $dir, 'POST', 'action', $key, array( 'action' => 'revoke_manager_key', 'hash' => hash( 'sha256', $key ) ) );
 	same( call( $dir, 'GET', 'info', $key )[0], 401, 'A revoked key stops working' );
 	echo "Admin API checks passed.\n";
