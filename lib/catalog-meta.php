@@ -21,6 +21,7 @@ final class CatalogMeta {
 
 	/** Varsayılan paket yerleri: slug => [kategori, sıra, önerilen, kısa açıklama (dil => metin)]. */
 	const PACKAGES = array(
+		'flx-payment'      => array( 'sales', 5, true ),
 		'flx-commerce'     => array( 'sales', 10, true ),
 		'flx-donate'       => array( 'sales', 20, true ),
 		'flx-certificates' => array( 'sales', 30, true ),

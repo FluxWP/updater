@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.24.1
+- Setup wizard catalog: `flx-payment` (Flux Payment) is listed under Sales and donations and recommended, ahead of Flux Commerce. Flux Donate and Flux Commerce now require it, so the panel installs it first.
+
 ## 1.24.0
 - Package ownership: a package is served only from the repository that owns it. Until now every source repository could publish any slug and the highest version won, so anyone who could release in one source repository could ship an "update" for a package that lives in another. The owner is recorded in `data/owners.json` the first time the package is read (on upgrade: the repository that serves it today). A release of the same slug from another repository, whatever its version and whether that repository is public or private, is left out of checks, downloads, signatures, rollback versions and previews.
 - Panel: such releases are listed under Packages with a warning at the top of the page, and *Make this repository the owner* moves the package by hand. After moving a package to another repository, press it once; nothing else changes the owner. Admin API: action `set_owner` (`slug`, `repo`); `settings` returns `pkg_owners` and `owner_conflicts`.
