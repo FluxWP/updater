@@ -29,6 +29,8 @@ jobs:
         run: php tests/private-move.php
       - name: Package ownership
         run: php tests/package-owner.php
+      - name: Catalog placement and package off switch
+        run: php tests/catalog-meta.php
       - name: Package signatures
         run: php tests/signature.php
       - name: Fresh check revalidation

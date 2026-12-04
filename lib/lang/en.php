@@ -435,4 +435,6 @@ return array(
 	'Sahibi bu depo yap' => 'Make this repository the owner',
 	'%d paket sahibi olmayan bir depodan yayınlandı.' => '%d package(s) were published from a repository that does not own them.',
 	'Bu sürümler dağıtılmıyor; paketin sahibini kontrol edin.' => 'Those releases are not served; check the package owner.',
+	'Kapalı paket sitelere gitmez: listede görünmez, güncelleme ve indirme verilmez. Kurulu olan sitede çalışmaya devam eder.' => 'An off package is not served to sites: it is not listed and gets no updates or downloads. Where it is installed it keeps working.',
+	'Yeni paket için sunucuyu güncellemek gerekmez: kategori, sıra ve önerilen bilgisi eklentinin başlığından (Flux Category, Flux Order, Flux Recommended) sürümle gelir. Burada değiştirdiğiniz değer onu ezer. Kapalı işaretli paket sitelere hiç gitmez.' => 'A new package needs no server update: its category, order and recommended flag come with each release from the plugin header (Flux Category, Flux Order, Flux Recommended). A value you change here overrides it. A package marked Off is not served to sites at all.',
 );

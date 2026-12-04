@@ -75,6 +75,10 @@ To upgrade, extract the new zip over the old one. Settings live in `data/setting
 
 The server configures wizard categories and each package's `category`, `order` and `rec` (recommended) fields in /admin › Packages and /admin › Categories. Private packages never appear in the wizard. Descriptions, SVG icons, galleries and publisher links come exclusively from the repository's GitHub catalog described below; the updater mirrors and distributes them.
 
+Placement comes with each release, so adding a package never needs a server update: the release workflow writes the plugin header lines `Flux Category:` (category key), `Flux Order:` (number) and `Flux Recommended:` (yes/no) into the release's `flx-meta` note. A value set in /admin › Packages overrides the header; only values that differ from it are saved. Older releases without these lines fall back to the built-in table in `lib/catalog-meta.php`, which is no longer extended.
+
+**Off** (/admin › Packages, or `pkg[<slug>][off]` through the admin API action `save_pkg_meta`) stops serving a package to every site: it is left out of checks, rollback versions and downloads. Sites that have it keep running their installed copy. The panel keeps listing it so it can be switched back on.
+
 ### Zip storage
 
 `data/zips` keeps the last 5 versions of each package. A stored zip of the expected size is not downloaded again, including when several requests arrive together. An older version is fetched from the GitHub release again and deleted 24 hours after its last download. Cleanup runs after each download and once an hour; the limits are in /admin › Files. Nothing is deleted while GitHub is unreachable.

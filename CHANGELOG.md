@@ -1,6 +1,9 @@
 # Changelog
 
 ## 1.25.0
+- Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
+- /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.
+- New **Off** switch per package (/admin › Packages; admin API `save_pkg_meta` with `pkg[<slug>][off]=1`; `settings` returns `pkg_meta.<slug>.off`). An off package is not served to any site: no listing in checks, no rollback versions, no download or signature. Installed copies keep working; the panel still lists it.
 - `/v1/check` no longer waits for GitHub. Sites sometimes got "cURL error 28: Operation timed out after 15000 ms with 0 bytes received": when the 5-minute release cache expired, the check that happened to come next read GitHub inside the request, and once an hour (and after every release webhook) that meant every page of every repository (`fluxwp/fluxwp` alone is 10 pages of 100 releases). Now a stale list is answered at once and refreshed after the response is sent; the next check sees the new versions.
 - A changed first release page is merged into the cached list instead of re-reading all pages. The full read stays hourly, after the response, and drops deleted releases.
 - "Check now" (`fresh: true`) still revalidates before answering, but only with the conditional first-page request (5 s per request, 8 s in total); anything more is left for after the response.

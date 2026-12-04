@@ -9,6 +9,8 @@
 
 namespace FLXUpdate;
 
+require_once __DIR__ . '/catalog-meta.php';
+
 const VERSION = '1.25.0';
 const DAY_SECONDS = 86400;
 
@@ -411,7 +413,7 @@ final class Server {
 				'signed'       => ! empty( $rel['sig_asset_id'] ),
 				'public'       => $this->is_public( $rel ),
 				'versions'     => $versions[ $slug ] ?? array(),
-			) + $this->preview_metadata( $slug, $site, $rel ) + array_intersect_key( CatalogMeta::package( $this->config, $slug ), array_flip( array( 'category', 'order', 'rec' ) ) );
+			) + $this->preview_metadata( $slug, $site, $rel ) + array_intersect_key( CatalogMeta::package( $this->config, $slug, $rel ), array_flip( array( 'category', 'order', 'rec' ) ) );
 		}
 
 		$res = array( 'ok' => true, 'site' => $site['name'], 'public' => ! empty( $site['anon'] ), 'packages' => $out, 'categories' => CatalogMeta::categories( $this->config ) );
@@ -1684,8 +1686,11 @@ final class Server {
 		return is_array( $packages ) && in_array( (string) $release['slug'], $packages, true );
 	}
 
-	/** Public depodaki paket herkese; private depodaki yalnız izinli anahtara. */
+	/** Public depodaki paket herkese; private depodaki yalnız izinli anahtara. Panelde kapatılan paket kimseye. */
 	public function can_see( array $site, array $release ): bool {
+		if ( CatalogMeta::off( $this->config, (string) ( $release['slug'] ?? '' ) ) ) {
+			return false;
+		}
 		return $this->is_public( $release ) || $this->site_allows( $site, $release );
 	}
 
@@ -2493,6 +2498,11 @@ final class Server {
 		return (array) ( $this->read_json( $this->data_dir . '/releases.json' )['errors'] ?? array() );
 	}
 
+	/** @param mixed $v true, 1, "yes", "evet", "true". */
+	private static function truthy( $v ): bool {
+		return true === $v || 1 === $v || in_array( strtolower( trim( (string) $v ) ), array( '1', 'true', 'yes', 'evet' ), true );
+	}
+
 	/** @param mixed $list Dizi ya da virgüllü metin. */
 	private static function plugin_slugs( $list ): array {
 		if ( is_string( $list ) ) {
@@ -2545,6 +2555,10 @@ final class Server {
 			'requires_php'   => (string) ( $meta['requires_php'] ?? '' ),
 			// "Requires Plugins:" başlığındaki eklenti slug'ları (ör. ["woocommerce"]).
 			'requires_plugins' => self::plugin_slugs( $meta['requires_plugins'] ?? array() ),
+			// Kurulum sihirbazındaki yeri (eklenti başlığı Flux Category / Flux Order / Flux Recommended).
+			'meta_category'  => CatalogMeta::key( (string) ( $meta['category'] ?? '' ) ),
+			'meta_order'     => isset( $meta['order'] ) && is_numeric( $meta['order'] ) ? max( 0, min( 9999, (int) $meta['order'] ) ) : null,
+			'meta_rec'       => self::truthy( $meta['rec'] ?? false ),
 			'prerelease'     => ! empty( $rel['prerelease'] ),
 			'published_at'   => (string) ( $rel['published_at'] ?? '' ),
 			'asset_id'       => $asset ? (int) $asset['id'] : 0,
