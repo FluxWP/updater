@@ -1,8 +1,12 @@
 <?php
 /**
  * Sitedeki kurulum sihirbazının eklenti ekranları: kategoriler (ad, açıklama, sıra; TR ve EN) ve
- * her paketin kategorisi, sırası, önerilen olup olmadığı. Varsayılanlar burada; panelden değiştirilir
- * (data/settings.json: categories, pkg_meta). /v1/check yanıtına eklenir, FluxWP Panel bunlara göre listeler.
+ * her paketin kategorisi, sırası, önerilen olup olmadığı. /v1/check yanıtına eklenir, FluxWP Panel bunlara göre listeler.
+ *
+ * Paketin yeri sırayla: panel kaydı (data/settings.json pkg_meta) > release notundaki flx-meta
+ * (eklenti başlığı "Flux Category / Flux Order / Flux Recommended") > aşağıdaki eski tablo > "Diğer".
+ * Yeni paket için sunucu kodu değişmez: başlığı yazıp sürüm çıkmak yeter.
+ * Panelde "Kapalı" işaretli paket sitelere hiç gitmez: listede yok, güncelleme ve indirme yok.
  */
 
 namespace FLXUpdate;
@@ -19,7 +23,10 @@ final class CatalogMeta {
 		array( 'key' => 'system', 'order' => 60, 'name' => array( 'tr' => 'Sistem', 'en' => 'System' ), 'lead' => array( 'tr' => 'Hız, yedek ve sistem kontrolü.', 'en' => 'Speed, backups and system checks.' ) ),
 	);
 
-	/** Varsayılan paket yerleri: slug => [kategori, sıra, önerilen, kısa açıklama (dil => metin)]. */
+	/**
+	 * Eski varsayılanlar: release notunda flx-meta kategorisi olmayan sürümler için. Yeni paket buraya EKLENMEZ;
+	 * eklenti başlığına "Flux Category:" yazılır.
+	 */
 	const PACKAGES = array(
 		'flx-payment'      => array( 'sales', 5, true ),
 		'flx-commerce'     => array( 'sales', 10, true ),
@@ -75,18 +82,41 @@ final class CatalogMeta {
 		return $out;
 	}
 
-	/** Bir paketin yeri: panel kaydı > varsayılan > boş (sitede "Diğer"). */
-	public static function package( array $config, string $slug ): array {
-		$saved = $config['pkg_meta'][ $slug ] ?? null;
-		if ( is_array( $saved ) ) {
+	/**
+	 * Release'in getirdiği (ya da eski tablodaki) yer; panel kaydı yokken geçerli olan.
+	 *
+	 * @param array $release parse_release çıktısı (meta_category/meta_order/meta_rec), yoksa boş.
+	 */
+	public static function base( string $slug, array $release = array() ): array {
+		if ( '' !== (string) ( $release['meta_category'] ?? '' ) ) {
 			return array(
-				'category' => self::key( (string) ( $saved['category'] ?? '' ) ),
-				'order'    => (int) ( $saved['order'] ?? 0 ),
-				'rec'      => ! empty( $saved['rec'] ),
+				'category' => self::key( (string) $release['meta_category'] ),
+				'order'    => isset( $release['meta_order'] ) ? (int) $release['meta_order'] : 999,
+				'rec'      => ! empty( $release['meta_rec'] ),
 			);
 		}
 		$d = self::PACKAGES[ $slug ] ?? null;
 		return $d ? array( 'category' => $d[0], 'order' => $d[1], 'rec' => $d[2] ) : array( 'category' => '', 'order' => 999, 'rec' => false );
+	}
+
+	/** Bir paketin yeri: panel kaydı > release flx-meta > eski tablo > boş (sitede "Diğer"). off: sitelere kapalı. */
+	public static function package( array $config, string $slug, array $release = array() ): array {
+		$saved = $config['pkg_meta'][ $slug ] ?? null;
+		$out   = self::base( $slug, $release );
+		if ( is_array( $saved ) && isset( $saved['category'] ) ) {
+			$out = array(
+				'category' => self::key( (string) $saved['category'] ),
+				'order'    => (int) ( $saved['order'] ?? 0 ),
+				'rec'      => ! empty( $saved['rec'] ),
+			);
+		}
+		$out['off'] = self::off( $config, $slug );
+		return $out;
+	}
+
+	/** Panelde kapatılan paket: sitelere listelenmez, güncellemesi ve indirmesi verilmez. */
+	public static function off( array $config, string $slug ): bool {
+		return ! empty( $config['pkg_meta'][ $slug ]['off'] );
 	}
 
 	public static function key( string $k ): string {

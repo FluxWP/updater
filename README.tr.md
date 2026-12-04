@@ -75,6 +75,10 @@ Güncellemek için yeni zip'i üstüne açın. Ayarlar zip'te olmayan `data/sett
 
 Sihirbaz kategorileri ve paketlerin `category`, `order`, `rec` (önerilen) alanları /admin › Paketler ve /admin › Kategoriler'den ayarlanır. Private paketler sihirbazda görünmez. Açıklamalar, SVG ikonlar, galeriler ve site bağlantıları yalnız aşağıda anlatılan GitHub kataloğundan gelir; Updater bunları önbelleğe alıp dağıtır.
 
+Yer bilgisi her sürümle gelir, bu yüzden yeni paket eklemek sunucu güncellemesi gerektirmez: release workflow eklenti başlığındaki `Flux Category:` (kategori anahtarı), `Flux Order:` (sayı) ve `Flux Recommended:` (yes/no) satırlarını release notunun `flx-meta` kısmına yazar. /admin › Paketler'de ayarlanan değer başlığı ezer; yalnız başlıktan farklı olan değer kaydedilir. Bu satırlar olmayan eski sürümler `lib/catalog-meta.php` içindeki eski tabloya düşer; o tabloya artık paket eklenmez.
+
+**Kapalı** (/admin › Paketler ya da yönetici API'sinde `save_pkg_meta` eylemiyle `pkg[<slug>][off]`) paketi hiçbir siteye vermez: kontrol, geri alma sürümleri ve indirmeden çıkar. Kurulu olduğu siteler mevcut kopyayı çalıştırmaya devam eder. Panelde listelenmeye devam eder, yeniden açılabilir.
+
 ### Zip saklama
 
 `data/zips` paket başına son 5 sürümü tutar. Beklenen boyutta duran zip yeniden indirilmez; aynı anda gelen istekler de bekleyen kopyayı kullanır. Daha eski sürüm istenirse GitHub release'ten yeniden alınır ve son indirmeden 24 saat sonra silinir. Temizlik her indirmeden sonra ve saatte bir çalışır; sınırlar /admin › Dosyalar'da. GitHub okunamazken hiçbir dosya silinmez.
