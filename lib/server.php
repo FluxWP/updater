@@ -11,7 +11,7 @@ namespace FLXUpdate;
 
 require_once __DIR__ . '/catalog-meta.php';
 
-const VERSION = '1.25.0';
+const VERSION = '1.24.1';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
