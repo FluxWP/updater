@@ -1,7 +1,7 @@
 <?php
 require __DIR__ . '/../lib/settings.php';
 require __DIR__ . '/../lib/previews.php';
-require __DIR__ . '/../lib/catalog-meta.php';
+require_once __DIR__ . '/../lib/catalog-meta.php';
 require __DIR__ . '/../lib/server.php';
 use FLXUpdate\{Previews,Server,HttpError};
 ob_start();

@@ -964,19 +964,43 @@ final class Panel {
 	}
 
 	/** Acil durdurma ve anahtarsız dağıtım anahtarları. */
-	/** Paketler tablosu: her paketin sihirbaz kategorisi, sırası, önerilen olup olmadığı. */
+	/**
+	 * Paketler tablosu: her paketin sihirbaz kategorisi, sırası, önerilen olup olmadığı ve sitelere kapalı mı.
+	 * Yalnız release'in getirdiğinden (eklenti başlığı) farklı olan yer kaydedilir; böylece paket başlığını
+	 * sonradan değiştirince panel eski değeri dayatmaz. Formda olmayan (artık listede olmayan) kayıt korunur.
+	 */
 	private function do_save_pkg_meta(): void {
-		$meta = array();
+		$catalog = $this->server->catalog( 'beta', null, true );
+		$meta    = array();
+		foreach ( (array) ( $this->config['pkg_meta'] ?? array() ) as $slug => $row ) {
+			if ( ! isset( $catalog[ $slug ] ) && is_array( $row ) ) {
+				$meta[ $slug ] = $row;
+			}
+		}
 		foreach ( (array) ( $_POST['pkg'] ?? array() ) as $slug => $p ) {
 			$slug = CatalogMeta::key( (string) $slug );
 			if ( '' === $slug || ! is_array( $p ) ) {
 				continue;
 			}
-			$meta[ $slug ] = array(
-				'category' => CatalogMeta::key( (string) ( $p['category'] ?? '' ) ),
-				'order'    => max( 0, min( 9999, (int) ( $p['order'] ?? 0 ) ) ),
-				'rec'      => ! empty( $p['rec'] ),
-			);
+			$row = array();
+			if ( isset( $p['category'] ) ) {
+				$place = array(
+					'category' => CatalogMeta::key( (string) $p['category'] ),
+					'order'    => max( 0, min( 9999, (int) ( $p['order'] ?? 0 ) ) ),
+					'rec'      => ! empty( $p['rec'] ),
+				);
+				if ( $place !== CatalogMeta::base( $slug, $catalog[ $slug ] ?? array() ) ) {
+					$row = $place;
+				}
+			}
+			if ( ! empty( $p['off'] ) ) {
+				$row['off'] = true;
+			}
+			if ( $row ) {
+				$meta[ $slug ] = $row;
+			} else {
+				unset( $meta[ $slug ] );
+			}
 		}
 		Settings::update( $this->data_dir, array( 'pkg_meta' => $meta ) );
 		$this->server_log( 'package categories saved' );
@@ -1738,12 +1762,13 @@ var L = <?php echo json_encode( array(
 				</div>
 			<?php endif; ?>
 			<p class="small muted"><?php echo __( 'Configure wizard placement here. Package descriptions, icons and images are synchronized from GitHub below.' ); ?></p>
+			<p class="small muted"><?php echo __( 'Yeni paket için sunucuyu güncellemek gerekmez: kategori, sıra ve önerilen bilgisi eklentinin başlığından (Flux Category, Flux Order, Flux Recommended) sürümle gelir. Burada değiştirdiğiniz değer onu ezer. Kapalı işaretli paket sitelere hiç gitmez.' ); ?></p>
 			<form method="post">
 			<?php echo $this->hidden( 'save_pkg_meta' ); ?>
 			<div class="table-wrap"><table>
-				<tr><th><?php echo __( 'Paket' ); ?></th><th><?php echo __( 'Erişim' ); ?></th><th><?php echo __( 'Tür' ); ?></th><th><?php echo __( 'Son sürüm' ); ?></th><th><?php echo __( 'Yayın' ); ?></th><th><?php echo __( 'Sihirbaz kategorisi' ); ?></th><th><?php echo __( 'Sıra' ); ?></th><th><?php echo __( 'Önerilen' ); ?></th></tr>
+				<tr><th><?php echo __( 'Paket' ); ?></th><th><?php echo __( 'Erişim' ); ?></th><th><?php echo __( 'Tür' ); ?></th><th><?php echo __( 'Son sürüm' ); ?></th><th><?php echo __( 'Yayın' ); ?></th><th><?php echo __( 'Sihirbaz kategorisi' ); ?></th><th><?php echo __( 'Sıra' ); ?></th><th><?php echo __( 'Önerilen' ); ?></th><th title="<?php echo $e( __( 'Kapalı paket sitelere gitmez: listede görünmez, güncelleme ve indirme verilmez. Kurulu olan sitede çalışmaya devam eder.' ) ); ?>"><?php echo __( 'Kapalı' ); ?></th></tr>
 				<?php foreach ( $catalog as $slug => $r ) : ?>
-					<?php $pm = CatalogMeta::package( $this->config, (string) $slug ); ?>
+					<?php $pm = CatalogMeta::package( $this->config, (string) $slug, $r ); ?>
 					<tr>
 						<td><b><?php echo $e( $r['name'] ); ?></b><br><span class="small muted"><?php echo $e( $slug ); ?></span></td>
 						<td><?php echo $this->server->is_public( $r ) ? '<span class="pill ok">Public</span>' : '<span class="pill muted">' . __( 'Anahtarla' ) . '</span>'; ?><br><span class="small muted"><?php echo $e( $r['repo'] ?? '' ); ?></span></td>
@@ -1762,6 +1787,7 @@ var L = <?php echo json_encode( array(
 						<?php else : ?>
 							<td class="muted">—</td><td></td><td></td>
 						<?php endif; ?>
+						<td><input type="checkbox" name="pkg[<?php echo $e( $slug ); ?>][off]" value="1"<?php echo $pm['off'] ? ' checked' : ''; ?>></td>
 					</tr>
 				<?php endforeach; ?>
 			</table></div>

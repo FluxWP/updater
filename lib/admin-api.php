@@ -356,7 +356,7 @@ final class AdminApi {
 			$out['categories'] = CatalogMeta::categories( $this->config );
 			$meta              = array();
 			foreach ( $catalog as $slug => $r ) {
-				$meta[ $slug ] = CatalogMeta::package( $this->config, (string) $slug );
+				$meta[ $slug ] = CatalogMeta::package( $this->config, (string) $slug, $r );
 				$meta[ $slug ]['desc'] = ( new Previews( $this->data_dir ) )->read( (string) $slug, (string) ( $r['repo'] ?? '' ) )['desc'] ?? array();
 			}
 			$out['pkg_meta'] = $meta;

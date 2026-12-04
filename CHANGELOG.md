@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.0
+- Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
+- /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.
+- New **Off** switch per package (/admin › Packages; admin API `save_pkg_meta` with `pkg[<slug>][off]=1`; `settings` returns `pkg_meta.<slug>.off`). An off package is not served to any site: no listing in checks, no rollback versions, no download or signature. Installed copies keep working; the panel still lists it.
+
 ## 1.24.1
 - Setup wizard catalog: `flx-payment` (Flux Payment) is listed under Sales and donations and recommended, ahead of Flux Commerce. Flux Donate and Flux Commerce now require it, so the panel installs it first.
 
