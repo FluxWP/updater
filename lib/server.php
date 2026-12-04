@@ -9,7 +9,7 @@
 
 namespace FLXUpdate;
 
-const VERSION = '1.24.1';
+const VERSION = '1.25.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -37,6 +37,23 @@ final class Server {
 
 	/** @var array|null Kayıtlı paket sahipleri (istek boyunca). */
 	private $owners = null;
+
+	/** Site kontrolü: süresi geçmiş katalog hemen verilir, GitHub yanıttan sonra okunur. */
+	private $defer = false;
+
+	/** "Şimdi kontrol et": yanıt öncesi yalnız ucuz (koşullu, artımlı) okuma yapılır. */
+	private $fresh = false;
+
+	/** Yanıttan sonra yapılacaklar. */
+	private $refresh_due = false;
+	private $full_due    = false;
+	private $preview_due = array();
+	private $finished    = false;
+	private $ob_level    = null;
+
+	/** Yanıttan önce GitHub'a giden tek release isteğinin ve tüm okumanın üst sınırı (saniye). */
+	const FOREGROUND_TIMEOUT = 5;
+	const FOREGROUND_BUDGET  = 8;
 
 	/** Başarısız katalog yenilemesinden sonra GitHub yeniden denenmeden beklenen süre (saniye). */
 	const RELEASE_BACKOFF = 30;
@@ -353,9 +370,17 @@ final class Server {
 			return;
 		}
 		$this->guard_country( $site );
-		$this->maybe_prune();
+		// Yanıt erken kapatılabiliyorsa GitHub ve kayıt işleri yanıttan sonra yapılır: site hiç beklemez.
+		$this->defer = $this->can_finish_early();
+		if ( $this->defer ) {
+			$this->ob_level = ob_get_level();
+			ob_start();
+		} else {
+			$this->maybe_prune();
+		}
 		// Site "Şimdi kontrol et" dedi: 5 dk önbelleği beklemeden ETag ile yeniden doğrula (en çok 15 sn'de bir).
 		if ( ! empty( $body['fresh'] ) ) {
+			$this->fresh = true;
 			$this->revalidate_releases( self::FRESH_MIN_AGE );
 		}
 
@@ -365,7 +390,10 @@ final class Server {
 		$preview_repos = array();
 		foreach ( $catalog as $slug => $rel ) {
 			$repo = (string) ( $rel['repo'] ?? '' );
-			if ( '' !== $repo && ! isset( $preview_repos[ $repo ] ) ) { $this->sync_preview_source( $repo ); $preview_repos[ $repo ] = true; }
+			if ( '' !== $repo && ! isset( $preview_repos[ $repo ] ) ) {
+				$preview_repos[ $repo ] = true;
+				if ( $this->defer ) { $this->preview_due[] = $repo; } else { $this->sync_preview_source( $repo ); }
+			}
 			$out[ $slug ] = array(
 				'slug'         => $slug,
 				'type'         => $rel['type'],
@@ -386,13 +414,6 @@ final class Server {
 			) + $this->preview_metadata( $slug, $site, $rel ) + array_intersect_key( CatalogMeta::package( $this->config, $slug ), array_flip( array( 'category', 'order', 'rec' ) ) );
 		}
 
-		if ( '' !== $site['hash'] ) {
-			$this->remember_site( $site, $body );
-			if ( ! empty( $site['pending'] ) ) {
-				$this->claimed( $site['hash'] );
-			}
-		}
-		$this->stats()->record_check( $site, $body, $this->request_country() );
 		$res = array( 'ok' => true, 'site' => $site['name'], 'public' => ! empty( $site['anon'] ), 'packages' => $out, 'categories' => CatalogMeta::categories( $this->config ) );
 		if ( ! empty( $site['disabled'] ) ) {
 			$res['key_disabled'] = true;
@@ -400,8 +421,96 @@ final class Server {
 		if ( '' !== $assigned ) {
 			$res['assigned_key'] = $assigned;
 		}
+		$country = $this->request_country();
 		$this->json( $res );
+		if ( $this->defer ) {
+			$this->finish_early();
+		}
+
+		if ( '' !== $site['hash'] ) {
+			$this->remember_site( $site, $body );
+			if ( ! empty( $site['pending'] ) ) {
+				$this->claimed( $site['hash'] );
+			}
+		}
+		$this->stats()->record_check( $site, $body, $country );
+		if ( $this->defer ) {
+			$this->after_check();
+		}
 		$this->maybe_update_geo();
+	}
+
+	/**
+	 * Yanıt istemciye gönderilip bağlantı kapatılabilir mi. php-fpm ve LiteSpeed'de (Hostinger)
+	 * kendi fonksiyonuyla; mod_php'de Content-Length + Connection: close ile. Çıktı sıkıştırması
+	 * açıkken uzunluk bilinemez: o zaman işler eskisi gibi yanıttan önce yapılır.
+	 */
+	private function can_finish_early(): bool {
+		if ( function_exists( 'fastcgi_finish_request' ) || function_exists( 'litespeed_finish_request' ) ) {
+			return true;
+		}
+		return 'cli' !== PHP_SAPI && ! filter_var( ini_get( 'zlib.output_compression' ), FILTER_VALIDATE_BOOLEAN );
+	}
+
+	/** Yanıtı gönderir ve bağlantıyı kapatır; sonrası istemciyi bekletmez. */
+	private function finish_early(): void {
+		if ( $this->finished ) {
+			return;
+		}
+		$this->finished = true;
+		ignore_user_abort( true );
+		@set_time_limit( 120 );
+		if ( function_exists( 'fastcgi_finish_request' ) ) {
+			$this->flush_buffers();
+			fastcgi_finish_request();
+			return;
+		}
+		if ( function_exists( 'litespeed_finish_request' ) ) {
+			$this->flush_buffers();
+			litespeed_finish_request();
+			return;
+		}
+		$len = ob_get_length();
+		if ( false !== $len && ! headers_sent() ) {
+			header( 'Content-Length: ' . $len );
+			header( 'Connection: close' );
+		}
+		// php.ini output_buffering tamponu da boşaltılır; yoksa gövde betik bitene kadar gitmez.
+		while ( ob_get_level() > 0 ) {
+			ob_end_flush();
+		}
+		$this->ob_level = null;
+		flush();
+	}
+
+	private function flush_buffers(): void {
+		if ( null === $this->ob_level ) {
+			return;
+		}
+		while ( ob_get_level() > $this->ob_level ) {
+			ob_end_flush();
+		}
+		$this->ob_level = null;
+	}
+
+	/** Yanıttan sonra: release listesi, tanıtım kaynakları, zip temizliği. */
+	private function after_check(): void {
+		$this->defer = false;
+		$this->fresh = false;
+		try {
+			if ( $this->full_due && ! $this->refresh_due ) {
+				$this->mark_releases_stale();
+			}
+			if ( $this->refresh_due || $this->full_due ) {
+				$this->releases();
+			}
+		} catch ( \Throwable $e ) {
+			error_log( '[flx-update] releases: ' . $e->getMessage() );
+		}
+		foreach ( array_unique( $this->preview_due ) as $repo ) {
+			$this->sync_preview_source( $repo );
+		}
+		$this->maybe_prune();
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -1053,8 +1162,8 @@ final class Server {
 		$this->log( 'webhook', (string) ( $_SERVER['HTTP_X_GITHUB_EVENT'] ?? '' ) );
 		$this->json( array( 'ok' => true, 'flushed' => true ) );
 		// Refresh GitHub manifests after the release response; media blobs remain lazy.
-		if ( function_exists( 'fastcgi_finish_request' ) ) {
-			fastcgi_finish_request();
+		if ( function_exists( 'fastcgi_finish_request' ) || function_exists( 'litespeed_finish_request' ) ) {
+			$this->finish_early();
 		}
 		ignore_user_abort( true );
 		try {
@@ -1358,12 +1467,11 @@ final class Server {
 		if ( empty( $this->config['geo_auto'] ) || ! $this->geo()->needs_update() ) {
 			return;
 		}
-		if ( function_exists( 'fastcgi_finish_request' ) ) {
-			fastcgi_finish_request();
-		} elseif ( function_exists( 'litespeed_finish_request' ) ) {
-			litespeed_finish_request();
-		} else {
-			return;
+		if ( ! $this->finished ) {
+			if ( ! function_exists( 'fastcgi_finish_request' ) && ! function_exists( 'litespeed_finish_request' ) ) {
+				return;
+			}
+			$this->finish_early();
 		}
 		@set_time_limit( 120 );
 		try {
@@ -1846,6 +1954,11 @@ final class Server {
 		if ( null !== $ready ) {
 			return $ready;
 		}
+		// Site kontrolü: eldeki liste hemen verilir, GitHub yanıttan sonra okunur.
+		if ( $this->defer && ! $this->fresh && $this->releases_usable( $cache ) && (string) ( $cache['sig'] ?? '' ) === $sig ) {
+			$this->refresh_due = true;
+			return $this->owned( (array) $cache['items'] );
+		}
 
 		$lock = $this->open_release_lock();
 		if ( ! $lock ) {
@@ -1946,6 +2059,16 @@ final class Server {
 		$this->write_json( $file, $cache );
 	}
 
+	/** Listeyi süresi geçmiş sayar (ETag'ler kalır); bir sonraki okuma baştan okuması gelen depoları baştan okur. */
+	private function mark_releases_stale(): void {
+		$file  = $this->data_dir . '/releases.json';
+		$cache = $this->read_json( $file );
+		if ( $this->releases_usable( $cache ) && (int) ( $cache['at'] ?? 0 ) > 0 ) {
+			$cache['at'] = 0;
+			$this->write_json( $file, $cache );
+		}
+	}
+
 	/** Önbellekteki release listesinin süresi geçti mi (ya da depo listesi değişti mi). */
 	public function releases_stale(): bool {
 		$cache = $this->read_json( $this->data_dir . '/releases.json' );
@@ -1995,7 +2118,22 @@ final class Server {
 		$fulls  = array();
 		$o_etag = (array) ( $cache['etags'] ?? array() );
 		$o_full = (array) ( $cache['full_at'] ?? array() );
+		$until  = microtime( true ) + self::FOREGROUND_BUDGET;
 		foreach ( $repos as $src ) {
+			// Yanıttan önceki okuma süre sınırını aştı: kalan depolar önbellekten, yanıttan sonra okunur.
+			if ( $this->defer && microtime( true ) > $until ) {
+				$this->full_due = true;
+				foreach ( (array) ( $cache['items'] ?? array() ) as $o ) {
+					if ( ( $o['repo'] ?? '' ) === $src['repo'] ) {
+						$items[] = $o;
+					}
+				}
+				if ( isset( $o_etag[ $src['repo'] ] ) ) {
+					$etags[ $src['repo'] ] = $o_etag[ $src['repo'] ];
+					$fulls[ $src['repo'] ] = (int) ( $o_full[ $src['repo'] ] ?? 0 );
+				}
+				continue;
+			}
 			try {
 				$got  = array();
 				$repo = $src['repo'];
@@ -2009,13 +2147,29 @@ final class Server {
 					}
 				}
 				$full_at = (int) ( $o_full[ $repo ] ?? 0 );
-				if ( '' === $etag || ! $old || time() - $full_at >= self::RELEASE_FULL_TTL ) {
+				$full    = '' === $etag || ! $old || time() - $full_at >= self::RELEASE_FULL_TTL;
+				// Baştan okuma (büyük depoda 10 sayfa) site yanıtını bekletmez: yanıttan sonraya kalır.
+				if ( $full && $old && $this->defer ) {
+					$full           = false;
+					$this->full_due = true;
+				}
+				if ( $full ) {
 					$etag = '';
 				}
+				// Artımlı okuma: yeni release'ler ilk sayfalardadır; bilinen bir release görülünce durulur.
+				$known = array();
+				if ( ! $full ) {
+					foreach ( $old as $o ) {
+						$known[ (string) ( $o['tag'] ?? '' ) ] = true;
+					}
+				}
+				$seen    = array();
+				$partial = false;
+				$timeout = $this->defer ? self::FOREGROUND_TIMEOUT : 30;
 				for ( $page = 1; $page <= 10; $page++ ) {
 					$path = '/repos/' . $repo . '/releases?per_page=100&page=' . $page;
 					if ( 1 === $page ) {
-						$res = $this->github_etag( $path, $etag, ! $src['public'] );
+						$res = $this->github_etag( $path, $etag, ! $src['public'], $timeout );
 						if ( 304 === $res['code'] ) {
 							$got            = $old;
 							$etags[ $repo ] = $etag;
@@ -2023,15 +2177,23 @@ final class Server {
 							break;
 						}
 						$etags[ $repo ] = $res['etag'];
-						$fulls[ $repo ] = time();
+						$fulls[ $repo ] = $full ? time() : $full_at;
 						$list           = json_decode( $res['body'], true );
 					} else {
-						$list = json_decode( $this->github( $path, 'application/vnd.github+json', null, ! $src['public'] ), true );
+						$list = json_decode( $this->github( $path, 'application/vnd.github+json', null, ! $src['public'], 0, $timeout ), true );
 					}
 					if ( ! is_array( $list ) || ! $list ) {
 						break;
 					}
+					$hit = false;
 					foreach ( $list as $rel ) {
+						$tag = is_array( $rel ) ? (string) ( $rel['tag_name'] ?? '' ) : '';
+						if ( '' !== $tag ) {
+							$seen[ $tag ] = true;
+							if ( isset( $known[ $tag ] ) ) {
+								$hit = true;
+							}
+						}
 						$parsed = is_array( $rel ) ? $this->parse_release( $rel ) : null;
 						if ( $parsed ) {
 							$got[] = $parsed + array(
@@ -2042,6 +2204,18 @@ final class Server {
 					}
 					if ( count( $list ) < 100 ) {
 						break;
+					}
+					if ( $hit ) {
+						$partial = true;
+						break;
+					}
+				}
+				if ( $partial ) {
+					// Okunmayan eski sayfalar önbellekten; silinen eski release'ler saatlik baştan okumada düşer.
+					foreach ( $old as $o ) {
+						if ( ! isset( $seen[ (string) ( $o['tag'] ?? '' ) ] ) ) {
+							$got[] = $o;
+						}
 					}
 				}
 				$items = array_merge( $items, $got );
@@ -2438,7 +2612,7 @@ final class Server {
 	 *
 	 * @return array{code:int,body:string,etag:string}
 	 */
-	private function github_etag( string $path, string $etag, bool $need_token = true ): array {
+	private function github_etag( string $path, string $etag, bool $need_token = true, int $timeout = 30 ): array {
 		$token = (string) $this->config['github_token'];
 		if ( '' === $token && $need_token ) {
 			throw new \RuntimeException( 'github_token is empty' );
@@ -2463,7 +2637,7 @@ final class Server {
 				CURLOPT_FOLLOWLOCATION => true,
 				CURLOPT_MAXREDIRS      => 5,
 				CURLOPT_CONNECTTIMEOUT => 10,
-				CURLOPT_TIMEOUT        => 30,
+				CURLOPT_TIMEOUT        => $timeout,
 				CURLOPT_FAILONERROR    => false,
 				CURLOPT_RETURNTRANSFER => true,
 				CURLOPT_HEADERFUNCTION => static function ( $handle, string $line ) use ( &$got ): int {

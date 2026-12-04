@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.25.0
+- `/v1/check` no longer waits for GitHub. Sites sometimes got "cURL error 28: Operation timed out after 15000 ms with 0 bytes received": when the 5-minute release cache expired, the check that happened to come next read GitHub inside the request, and once an hour (and after every release webhook) that meant every page of every repository (`fluxwp/fluxwp` alone is 10 pages of 100 releases). Now a stale list is answered at once and refreshed after the response is sent; the next check sees the new versions.
+- A changed first release page is merged into the cached list instead of re-reading all pages. The full read stays hourly, after the response, and drops deleted releases.
+- "Check now" (`fresh: true`) still revalidates before answering, but only with the conditional first-page request (5 s per request, 8 s in total); anything more is left for after the response.
+- Preview manifest sync, connected-site and stats bookkeeping, and zip cleanup also run after the response.
+- The response is closed early with `fastcgi_finish_request` (php-fpm), `litespeed_finish_request` (LiteSpeed, e.g. Hostinger) or `Content-Length` + `Connection: close` (Apache mod_php, the Docker image). With `zlib.output_compression` on and no finish function, the old in-request behaviour is kept.
+
 ## 1.24.1
 - Setup wizard catalog: `flx-payment` (Flux Payment) is listed under Sales and donations and recommended, ahead of Flux Commerce. Flux Donate and Flux Commerce now require it, so the panel installs it first.
 

@@ -33,3 +33,7 @@ jobs:
         run: php tests/signature.php
       - name: Fresh check revalidation
         run: php tests/fresh-check.php
+      - name: Release cache performance
+        run: php tests/perf-check.php
+      - name: Check answers before GitHub
+        run: php tests/deferred-check.php
