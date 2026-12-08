@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.26.0
+- New `GET /v1/expo/<brand>/latest?channel=<channel>` (no key, cached 30 s): the update each platform and runtime is served, as `{"channel","updates":{"<platform>:<runtime>":{"id","mandatory"}}}`, the 10 newest runtimes per platform. An app's own server reads it and announces a new version to its devices over its realtime channel, so devices do not have to ask. `mandatory` is the manifest's `metadata.mandatory` (`"true"`); after a rollback the id is the sha256 of the signed directive; a paused slot is left out. Follows the emergency stop like the other app endpoints.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.

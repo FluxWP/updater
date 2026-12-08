@@ -321,6 +321,28 @@ try {
 	check( $html === $raw, 'HTML launch asset served' );
 	check( Expo::is_client_path( '/v1/expo/flux/assets/' . hash( 'sha256', $html ) . '.html' ), 'HTML asset path is a client path' );
 
+	// Latest: what a server announces to its devices (no per-device request).
+	$latest = function ( string $channel ): array {
+		$_GET['channel'] = $channel;
+		$out = json_decode( get( '/v1/expo/flux/latest', array() ), true );
+		unset( $_GET['channel'] );
+		return (array) $out;
+	};
+	$id3 = '33333333-2222-4333-8444-555555555555';
+	$rt3 = 'f00dfeed0001';
+	$b3  = 'var app = 3;';
+	post( '/v1/expo/flux/assets/' . hash( 'sha256', $b3 ), $b3, $KEY );
+	$m3 = str_replace( '"metadata":{}', '"metadata":{"mandatory":"true"}', manifest( $id3, $rt3, array( array( $b3, 'bundle' ), array( $png, 'png' ) ) ) );
+	[ $c ] = post( '/v1/expo/flux/publish', json_encode( array( 'channel' => 'test', 'updates' => array( array( 'platform' => 'android', 'runtime' => $rt3, 'manifest' => $m3, 'signature' => sig( $m3, $pk ) ) ) ) ), $KEY );
+	check( 200 === $c, 'Mandatory update published on the test channel' );
+	$l = $latest( 'test' );
+	check( 'test' === $l['channel'] && array( 'android:' . $rt3 => array( 'id' => $id3, 'mandatory' => true ) ) === $l['updates'], 'Latest lists the served update per platform:runtime with its mandatory mark' );
+	$l = $latest( 'production' );
+	check( isset( $l['updates'][ 'ios:' . $rt ] ) && false === $l['updates'][ 'ios:' . $rt ]['mandatory'] && ! isset( $l['updates'][ 'android:' . $rt3 ] ), 'Channels stay apart; a normal update is not mandatory' );
+	$l = $latest( 'nothing-here' );
+	check( array() === $l['updates'], 'A channel without updates lists none' );
+	check( Expo::is_client_path( '/v1/expo/flux/latest' ) && ! Expo::is_publish_path( '/v1/expo/flux/latest' ), 'Latest is a client path, no OTA key' );
+
 	// Lockdown stops devices, not CI publishing.
 	Settings::update( $dir, array( 'lockdown' => true ) );
 	$out = get( '/v1/expo/flux/manifest', $h );

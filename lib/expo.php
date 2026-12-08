@@ -19,6 +19,11 @@
  *   POST /v1/expo/<marka>/publish          {"channel","message","commit","updates":[{platform,runtime,manifest,signature}],"no_update":{body,signature}}
  *   POST /v1/expo/<marka>/rollback         {"channel","platform","runtime","directive","signature"} (gömülü sürüme dön)
  *
+ * Sunucu tarafı duyuru için (anahtarsız, yalnız okuma):
+ *   GET /v1/expo/<marka>/latest?channel=<kanal> → {"channel","updates":{"<platform>:<runtime>":{"id","mandatory"}}}
+ *   Uygulamanın sunucusu (ör. Hey-Plus worker'ı) bunu kısa aralıkla okuyup yeni sürümü cihazlara
+ *   realtime ile duyurur; cihazlar sürüm için ayrı istek atmaz. Platform başına en yeni LATEST_RUNTIMES runtime.
+ *
  * Panelde sertifika kayıtlıysa yayın sırasında imzalar onunla doğrulanır (yanlış anahtar erken düşer).
  *
  * data/expo/<marka>/state.json        kanal → platform → runtime → {active, rollback, history}
@@ -43,6 +48,9 @@ final class Expo {
 
 	/** Masaüstü (Tauri) platformları: panel paketi, aynı kanal/beta/geri alma kuralları. */
 	const DESKTOP = array( 'macos', 'windows', 'linux' );
+
+	/** `latest` ucunda platform başına listelenen en yeni runtime sayısı. */
+	const LATEST_RUNTIMES = 10;
 
 	/** Seçili cihaz/kullanıcıların önce aldığı kanal. */
 	const BETA = 'beta';
@@ -102,7 +110,7 @@ final class Expo {
 
 	/** Uygulama uçları mı (anahtarsız; acil durdurma ve ülke kuralı uygulanır)? */
 	public static function is_client_path( string $path ): bool {
-		return (bool) preg_match( '#^/v1/expo/[a-z0-9][a-z0-9-]{0,39}/(manifest|assets/[a-f0-9]{64}\.[a-z0-9]{1,8})$#D', $path );
+		return (bool) preg_match( '#^/v1/expo/[a-z0-9][a-z0-9-]{0,39}/(manifest|latest|assets/[a-f0-9]{64}\.[a-z0-9]{1,8})$#D', $path );
 	}
 
 	/** Yayın uçları mı (OTA anahtarı; webhook gibi acil durdurmadan muaf)? */
@@ -121,6 +129,13 @@ final class Expo {
 				throw new HttpError( 'Expected GET', 405 );
 			}
 			$this->route_manifest( $brand );
+			return;
+		}
+		if ( 'latest' === $rest ) {
+			if ( 'GET' !== $method ) {
+				throw new HttpError( 'Expected GET', 405 );
+			}
+			$this->route_latest( $brand );
 			return;
 		}
 		if ( preg_match( '#^assets/([a-f0-9]{64})\.([a-z0-9]{1,8})$#D', $rest, $a ) && in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
@@ -214,6 +229,52 @@ final class Expo {
 			return;
 		}
 		$this->no_update( $state, $protocol );
+	}
+
+	/**
+	 * Kanalın sunduğu güncellemeler, platform:runtime başına: kimlik (manifest id'si; gömülü sürüme
+	 * dönüşte yönergenin sha256'sı) ve zorunlu mu (manifest metadata.mandatory = "true"). Duraklatılmış
+	 * slot listelenmez. Beta seçimi uygulanmaz: duyuru yalnız "yeni sürüm var" der, cihaz kendisi sorar.
+	 */
+	public function latest( string $brand, string $channel ): array {
+		$state = $this->state( $brand );
+		$out   = array();
+		foreach ( (array) ( $state['channels'][ $channel ] ?? array() ) as $platform => $runtimes ) {
+			if ( ! in_array( (string) $platform, self::PLATFORMS, true ) || ! is_array( $runtimes ) ) {
+				continue;
+			}
+			uasort( $runtimes, static function ( $a, $b ) { return (int) ( $b['changed'] ?? 0 ) <=> (int) ( $a['changed'] ?? 0 ); } );
+			foreach ( array_slice( $runtimes, 0, self::LATEST_RUNTIMES, true ) as $runtime => $slot ) {
+				$slot   = (array) $slot;
+				$active = (string) ( $slot['active'] ?? '' );
+				$update = '' !== $active ? $this->update( $brand, $active ) : null;
+				if ( $update ) {
+					$man       = json_decode( (string) $update['manifest'], true );
+					$mandatory = is_array( $man ) && 'true' === ( $man['metadata']['mandatory'] ?? null );
+					$out[ $platform . ':' . $runtime ] = array( 'id' => $active, 'mandatory' => $mandatory );
+					continue;
+				}
+				$rb = $slot['rollback'] ?? null;
+				if ( is_array( $rb ) && ! empty( $rb['body'] ) ) {
+					$out[ $platform . ':' . $runtime ] = array( 'id' => hash( 'sha256', (string) $rb['body'] ), 'mandatory' => false );
+				}
+			}
+		}
+		return $out;
+	}
+
+	private function route_latest( string $brand ): void {
+		$channel = (string) ( $_GET['channel'] ?? 'production' );
+		if ( ! self::valid_channel( $channel ) ) {
+			throw new HttpError( 'Invalid channel', 400 );
+		}
+		$updates = $this->latest( $brand, $channel );
+		if ( ! headers_sent() ) {
+			http_response_code( 200 );
+			header( 'Content-Type: application/json; charset=utf-8' );
+			header( 'Cache-Control: public, max-age=30' );
+		}
+		echo json_encode( array( 'channel' => $channel, 'updates' => $updates ? $updates : new \stdClass() ), JSON_UNESCAPED_SLASHES );
 	}
 
 	private function no_update( array $state, int $protocol ): void {
