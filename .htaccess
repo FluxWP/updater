@@ -5,12 +5,12 @@ Options -Indexes
 	RewriteEngine On
 	# Basic/Bearer Authorization başlığını PHP'ye geçir (FastCGI/LiteSpeed).
 	RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
-	# config, lib, data, bin klasörlerine ve gizli dosyalara doğrudan erişim yok.
-	RewriteRule ^(config\.php|config\.sample\.php|lib/|data/|bin/|\.) - [F,L]
+	# config, lib, data, bin, tests klasörlerine, belgelere ve gizli dosyalara doğrudan erişim yok.
+	RewriteRule ^(config\.php|config\.sample\.php|lib/|data/|bin/|tests/|dist/|Dockerfile|docker-compose\.yml|[^/]+\.md$|\.) - [F,L]
 	RewriteCond %{REQUEST_FILENAME} !-f
 	RewriteRule ^ index.php [L]
 </IfModule>
 
-<FilesMatch "^(config\.php|config\.sample\.php)$">
+<FilesMatch "^(config\.php|config\.sample\.php|Dockerfile|docker-compose\.yml|.*\.(md|sh|log|lock|tmp|journal))$">
 	Require all denied
 </FilesMatch>

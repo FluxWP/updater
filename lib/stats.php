@@ -22,6 +22,8 @@
 
 namespace FLXUpdate;
 
+require_once __DIR__ . '/settings.php';
+
 final class Stats {
 
 	const KEEP_DAYS    = 120;
@@ -167,7 +169,7 @@ final class Stats {
 		$pkgs = array();
 		foreach ( (array) ( $body['packages'] ?? array() ) as $slug => $ver ) {
 			if ( is_string( $slug ) && preg_match( '/^[a-z0-9-]{1,64}$/', $slug ) && is_scalar( $ver ) ) {
-				$pkgs[ $slug ] = substr( (string) $ver, 0, 32 );
+				$pkgs[ $slug ] = clean_text( $ver, 32 );
 			}
 			if ( count( $pkgs ) >= 100 ) {
 				break;
@@ -186,9 +188,9 @@ final class Stats {
 				'name'   => (string) ( $site['name'] ?? '' ),
 				'hash'   => (string) ( $site['hash'] ?? '' ),
 				'off'    => ! empty( $site['disabled'] ),
-				'wp'     => substr( (string) ( $body['wp'] ?? '' ), 0, 20 ),
-				'php'    => substr( (string) ( $body['php'] ?? '' ), 0, 20 ),
-				'upd'    => substr( (string) ( $body['updater'] ?? '' ), 0, 20 ),
+				'wp'     => clean_text( $body['wp'] ?? '', 20 ),
+				'php'    => clean_text( $body['php'] ?? '', 20 ),
+				'upd'    => clean_text( $body['updater'] ?? '', 20 ),
 				'ih'     => $ih,
 				'prefix' => $prefix,
 				'usage'  => $usage,
@@ -426,7 +428,7 @@ final class Stats {
 			$seq = $this->assigned_seq( $fh ) + 1;
 			$this->write_seq( $seq );
 			$ev  = array( 'seq' => $seq, 'ts' => time() ) + $ev;
-			$line = json_encode( $ev, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+			$line = json_encode( $ev, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 			if ( ! is_string( $line ) ) {
 				return;
 			}
@@ -565,10 +567,7 @@ final class Stats {
 			if ( $applied ) {
 				$this->prune( $all );
 				$all['jseq'] = $jseq;
-				$tmp         = $this->file . '.' . getmypid() . '.tmp';
-				$json        = json_encode( $all, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-				if ( ! is_string( $json ) || false === file_put_contents( $tmp, $json ) || ! rename( $tmp, $this->file ) ) {
-					@unlink( $tmp );
+				if ( ! write_json_file( $this->file, $all ) ) {
 					return;
 				}
 			}
@@ -629,13 +628,8 @@ final class Stats {
 					unset( $all['days'][ $day ]['s'][ $id ] );
 				}
 			}
-			if ( $n > 0 ) {
-				$tmp  = $this->file . '.' . getmypid() . '.tmp';
-				$json = json_encode( $all, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-				if ( ! is_string( $json ) || false === file_put_contents( $tmp, $json ) || ! rename( $tmp, $this->file ) ) {
-					@unlink( $tmp );
-					return 0;
-				}
+			if ( $n > 0 && ! write_json_file( $this->file, $all ) ) {
+				return 0;
 			}
 		} finally {
 			flock( $lock, LOCK_UN );
@@ -677,7 +671,10 @@ final class Stats {
 			$d['a'] = (int) ( $d['a'] ?? 0 ) + 1;
 		}
 		$d['g'][ $gk ]['c']  = (int) ( $d['g'][ $gk ]['c'] ?? 0 ) + 1;
-		$d['s'][ $id ]       = 1;
+		// Anahtarsız istemci istediği kadar farklı adres/kimlik bildirebilir: günlük liste sınırlıdır.
+		if ( ! $anon || count( (array) ( $d['s'] ?? array() ) ) < self::MAX_KEYLESS ) {
+			$d['s'][ $id ] = 1;
+		}
 		$all['days'][ $day ] = $d;
 
 		$existing = $all['clients'][ $id ] ?? null;

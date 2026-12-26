@@ -114,8 +114,17 @@ final class AdminApi {
 		$this->key = $hit;
 		// Son kullanım: 5 dakikada bir yazılır.
 		if ( time() - (int) ( $hit['last'] ?? 0 ) > 300 ) {
-			$keys[ $hit['hash'] ]['last'] = time();
-			Settings::update( $this->data_dir, array( 'manager_keys' => $keys ) );
+			// Kilit altında: o sırada silinen anahtar bu yazmayla geri gelmesin.
+			Settings::modify(
+				$this->data_dir,
+				static function ( array $data ) use ( $hit ) {
+					if ( ! isset( $data['manager_keys'][ $hit['hash'] ] ) ) {
+						return null;
+					}
+					$data['manager_keys'][ $hit['hash'] ]['last'] = time();
+					return $data;
+				}
+			);
 		}
 	}
 
@@ -438,7 +447,7 @@ final class AdminApi {
 	private function json( array $data, int $code = 200 ): void {
 		http_response_code( $code );
 		header( 'Content-Type: application/json; charset=utf-8' );
-		$body = (string) json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR );
+		$body = (string) json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR );
 		if ( ! $this->refresh_after ) {
 			echo $body;
 			return;

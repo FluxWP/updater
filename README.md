@@ -117,7 +117,7 @@ Self-hosted [Expo Updates protocol v1](https://docs.expo.dev/technical-specs/exp
 1. /admin › **Admin API** › name it, *Generate manager key*. The key (`flxm_…`) is shown once; only its sha256 is stored (`manager_keys` in `data/settings.json`).
 2. In the other panel: enter the server address + manager key.
 
-The key reaches every setting and statistic, except creating manager keys and uploading the country database file; those stay on /admin. Delete a key on /admin to cut its access at once. Actions over the key are written to `data/access.log` as `manager:<name>`. The admin API keeps working during an emergency stop and ignores country rules.
+The key reaches every setting and statistic, except creating manager keys and uploading the country database file; those stay on /admin. Changing the panel password over the API also needs the current password (`current_password`). Delete a key on /admin to cut its access at once. Actions over the key are written to `data/access.log` as `manager:<name>`. The admin API keeps working during an emergency stop and ignores country rules.
 
 ### Package ownership (1.24.0)
 
@@ -203,10 +203,16 @@ Build pack **Dockerfile**, persistent storage `/var/www/html/data`. Settings can
 
 An old `config.php` keeps working: its password logs in and its sites show read-only in the panel.
 
+### Keep the GitHub token safe
+
+- Use a **fine-grained** token limited to the package repositories with *Contents: Read-only* and an expiry date. Even if it leaks, nothing can be written with it.
+- The token is stored in `data/settings.json`. The best place for `data/` is outside the web root: set `FLX_UPDATE_DATA_DIR` (or `data_dir` in `config.php`) and move the folder. Inside the web root it is closed by `.htaccess`; on nginx add the rule below. /admin shows a red warning when the file can be opened from the internet.
+- The panel shows only the last four characters; the site endpoints never return the token.
+
 ### Nginx
 
 ```
-location ~ ^/(config\.php|config\.sample\.php|lib/|data/|bin/|\.) { deny all; }
+location ~ ^/(config\.php|config\.sample\.php|lib/|data/|bin/|tests/|Dockerfile|docker-compose\.yml|[^/]+\.md$|\.) { deny all; }
 location / { try_files $uri /index.php$is_args$args; }
 location = /index.php { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root/index.php; fastcgi_pass php; }
 ```

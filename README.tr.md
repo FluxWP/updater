@@ -114,7 +114,7 @@ FluxWP mobil uygulaması için EAS Update yerine kendi barındırdığımız Exp
 1. /admin › **Yönetici API** › ad verip *Yönetici anahtarı üret*. Anahtar (`flxm_…`) bir kez gösterilir; yalnız sha256 özeti saklanır (`data/settings.json` içinde `manager_keys`).
 2. Diğer panelde: sunucu adresi + yönetici anahtarı girilir.
 
-Anahtar tüm ayarlara ve istatistiklere erişir; yönetici anahtarı üretme ve ülke veritabanı dosyası yükleme /admin'de kalır. /admin'de anahtarı silince erişim hemen kesilir. Anahtarla yapılan işlemler `data/access.log`'a `manager:<ad>` olarak yazılır. Yönetici API'si acil durdurmada da çalışır, ülke kuralına takılmaz.
+Anahtar tüm ayarlara ve istatistiklere erişir; yönetici anahtarı üretme ve ülke veritabanı dosyası yükleme /admin'de kalır. Panel parolasını API'den değiştirmek için mevcut parola da gerekir (`current_password`). /admin'de anahtarı silince erişim hemen kesilir. Anahtarla yapılan işlemler `data/access.log`'a `manager:<ad>` olarak yazılır. Yönetici API'si acil durdurmada da çalışır, ülke kuralına takılmaz.
 
 ### Paket sahipliği (1.24.0)
 
@@ -199,10 +199,16 @@ Build pack **Dockerfile**, kalıcı depolama `/var/www/html/data`. Ayarlar yine 
 
 Eski `config.php` çalışmaya devam eder: parolasıyla giriş yapılır, siteleri panelde salt okunur görünür.
 
+### GitHub token'ını koruyun
+
+- **Fine-grained** token kullanın: yalnız paket depoları, *Contents: Read-only* ve bitiş tarihi. Sızsa bile onunla hiçbir şey yazılamaz.
+- Token `data/settings.json` içinde durur. `data/` için en iyi yer web kökünün dışıdır: `FLX_UPDATE_DATA_DIR` (ya da `config.php` içinde `data_dir`) verip klasörü taşıyın. Web kökünün içindeyken `.htaccess` kapatır; nginx'te aşağıdaki kuralı ekleyin. Dosya internetten açılabiliyorsa /admin kırmızı uyarı gösterir.
+- Panel yalnız son dört karakteri gösterir; site uçları token'ı hiçbir zaman vermez.
+
 ### Nginx
 
 ```
-location ~ ^/(config\.php|config\.sample\.php|lib/|data/|bin/|\.) { deny all; }
+location ~ ^/(config\.php|config\.sample\.php|lib/|data/|bin/|tests/|Dockerfile|docker-compose\.yml|[^/]+\.md$|\.) { deny all; }
 location / { try_files $uri /index.php$is_args$args; }
 location = /index.php { include fastcgi_params; fastcgi_param SCRIPT_FILENAME $document_root/index.php; fastcgi_pass php; }
 ```
