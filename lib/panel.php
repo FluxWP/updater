@@ -114,6 +114,11 @@ final class Panel {
 		header( 'X-Frame-Options: DENY' );
 		header( 'X-Content-Type-Options: nosniff' );
 		header( 'Referrer-Policy: no-referrer' );
+		// Sayfa içi betik/stil gerekli; dışarıdan betik yüklenemez, dışarıya veri gönderilemez.
+		header( "Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" );
+		if ( ( ! empty( $_SERVER['HTTPS'] ) && 'off' !== $_SERVER['HTTPS'] ) || 'https' === ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) ) {
+			header( 'Strict-Transport-Security: max-age=31536000' );
+		}
 
 		if ( 'GET' === $method && isset( $_GET['lang'] ) ) {
 			I18n::set( (string) $_GET['lang'] );
@@ -422,23 +427,20 @@ final class Panel {
 				return;
 
 			case 'toggle_site':
-				$hash  = (string) ( $_POST['hash'] ?? '' );
-				$sites = $this->panel_sites();
-				if ( isset( $sites[ $hash ] ) ) {
-					$on                       = ! empty( $_POST['on'] );
-					$sites[ $hash ]['active'] = $on;
-					Settings::update( $this->data_dir, array( 'sites' => $sites ) );
-					$this->redirect( $on ? 'on' : 'off' );
-					return;
-				}
-				$this->redirect();
+				$on = ! empty( $_POST['on'] );
+				$ok = $this->change_row(
+					'sites',
+					(string) ( $_POST['hash'] ?? '' ),
+					static function ( array $site ) use ( $on ) {
+						$site['active'] = $on;
+						return $site;
+					}
+				);
+				$this->redirect( ! $ok ? '' : ( $on ? 'on' : 'off' ) );
 				return;
 
 			case 'delete_site':
-				$hash  = (string) ( $_POST['hash'] ?? '' );
-				$sites = $this->panel_sites();
-				unset( $sites[ $hash ] );
-				Settings::update( $this->data_dir, array( 'sites' => $sites ) );
+				$this->change_row( 'sites', (string) ( $_POST['hash'] ?? '' ), null );
 				$this->redirect( 'deleted' );
 				return;
 
@@ -452,15 +454,14 @@ final class Panel {
 			case 'gen_manager_key':
 				$name = trim( (string) ( $_POST['name'] ?? '' ) );
 				$key  = 'flxm_' . bin2hex( random_bytes( 24 ) );
-				$keys = AdminApi::keys( $this->data_dir );
-				$keys[ hash( 'sha256', $key ) ] = array(
+				$row  = array(
 					'name'    => mb_substr( '' !== $name ? $name : 'Manager', 0, 80 ),
 					'created' => time(),
 					'last'    => 0,
 					'hint'    => substr( $key, -4 ),
 				);
-				Settings::update( $this->data_dir, array( 'manager_keys' => $keys ) );
-				$this->server_log( 'manager key added ' . $keys[ hash( 'sha256', $key ) ]['name'] );
+				$this->add_row( 'manager_keys', hash( 'sha256', $key ), $row );
+				$this->server_log( 'manager key added ' . $row['name'] );
 				$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ), array( 'new_manager_key' => $key ) );
 				return;
 
@@ -472,11 +473,9 @@ final class Panel {
 
 			case 'revoke_manager_key':
 				$hash = (string) ( $_POST['hash'] ?? '' );
-				$keys = AdminApi::keys( $this->data_dir );
-				if ( isset( $keys[ $hash ] ) ) {
-					$this->server_log( 'manager key revoked ' . $keys[ $hash ]['name'] );
-					unset( $keys[ $hash ] );
-					Settings::update( $this->data_dir, array( 'manager_keys' => $keys ) );
+				$name = (string) ( AdminApi::keys( $this->data_dir )[ $hash ]['name'] ?? '' );
+				if ( $this->change_row( 'manager_keys', $hash, null ) ) {
+					$this->server_log( 'manager key revoked ' . $name );
 				}
 				$this->redirect( 'mkey_off', array(), 'manager' );
 				return;
@@ -561,6 +560,13 @@ final class Panel {
 				$this->redirect( 'owner', array(), 'packages' );
 				return;
 			case 'change_password':
+				// Mevcut parola şart: çalınan oturum ya da yönetici anahtarı paneli kalıcı ele geçiremez.
+				$bad = $this->reauth_error( (string) ( $_POST['current_password'] ?? '' ) );
+				if ( '' !== $bad ) {
+					$this->notice( $bad, 'err' );
+					$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ) );
+					return;
+				}
 				$p1 = (string) ( $_POST['password'] ?? '' );
 				if ( strlen( $p1 ) < 10 || $p1 !== (string) ( $_POST['password2'] ?? '' ) ) {
 					$this->notice( __( 'Parola en az 10 karakter olmalı ve iki alan aynı olmalı.' ), 'err' );
@@ -568,6 +574,7 @@ final class Panel {
 					return;
 				}
 				Settings::update( $this->data_dir, array( 'admin_password_hash' => password_hash( $p1, PASSWORD_DEFAULT ) ) );
+				$this->server_log( 'password changed' );
 				$this->config['admin_password_hash'] = Settings::load( $this->data_dir )['admin_password_hash'];
 				if ( null === $this->api ) {
 					$this->login_as( $this->admin_user() );
@@ -740,9 +747,7 @@ final class Panel {
 		}
 		$user = (string) ( $_POST['user'] ?? '' );
 		$pass = (string) ( $_POST['password'] ?? '' );
-		$hash = (string) $this->config['admin_password_hash'];
-		$ok   = '' !== $hash ? password_verify( $pass, $hash ) : hash_equals( (string) $this->config['admin_password'], $pass );
-		if ( ! $ok || ! hash_equals( $this->admin_user(), $user ) ) {
+		if ( ! $this->verify_password( $pass ) || ! hash_equals( $this->admin_user(), $user ) ) {
 			$retry = $this->server->auth_throttle( 'login', true );
 			if ( $retry > 0 ) {
 				http_response_code( 429 );
@@ -757,6 +762,24 @@ final class Panel {
 		}
 		$this->login_as( $user );
 		$this->redirect();
+	}
+
+	private function verify_password( string $pass ): bool {
+		$hash = (string) $this->config['admin_password_hash'];
+		return '' !== $hash ? password_verify( $pass, $hash ) : hash_equals( (string) $this->config['admin_password'], $pass );
+	}
+
+	/** Hassas işlemden önce parola sorulur. Boş metin: doğru. Yanlışlar giriş gibi sayılır. */
+	private function reauth_error( string $pass ): string {
+		$many = __( 'Çok fazla başarısız deneme. Lütfen biraz bekleyip tekrar deneyin.' );
+		if ( $this->server->auth_throttle( 'reauth', false ) > 0 ) {
+			return $many;
+		}
+		if ( $this->verify_password( $pass ) ) {
+			return '';
+		}
+		$this->server_log( 'wrong current password' );
+		return $this->server->auth_throttle( 'reauth', true ) > 0 ? $many : __( 'Mevcut parola hatalı.' );
 	}
 
 	private function secret(): string {
@@ -819,9 +842,40 @@ final class Panel {
 	/* Siteler                                                             */
 	/* ------------------------------------------------------------------ */
 
-	private function panel_sites(): array {
-		$s = Settings::load( $this->data_dir );
-		return is_array( $s['sites'] ?? null ) ? $s['sites'] : array();
+	/**
+	 * settings.json içindeki tek bir satırı (site, yönetici anahtarı) kilit altında değiştirir; $fn null ise siler.
+	 * Listenin tamamını yazmak, o sırada silinen ya da teslim edilen bir anahtarı geri getirirdi.
+	 */
+	private function change_row( string $list, string $hash, ?callable $fn ): bool {
+		$found = false;
+		Settings::modify(
+			$this->data_dir,
+			static function ( array $data ) use ( $list, $hash, $fn, &$found ) {
+				if ( ! isset( $data[ $list ][ $hash ] ) || ! is_array( $data[ $list ][ $hash ] ) ) {
+					return null;
+				}
+				$found = true;
+				if ( null === $fn ) {
+					unset( $data[ $list ][ $hash ] );
+				} else {
+					$data[ $list ][ $hash ] = $fn( $data[ $list ][ $hash ] );
+				}
+				return $data;
+			}
+		);
+		return $found;
+	}
+
+	private function add_row( string $list, string $hash, array $row ): void {
+		Settings::modify(
+			$this->data_dir,
+			static function ( array $data ) use ( $list, $hash, $row ) {
+				$rows          = is_array( $data[ $list ] ?? null ) ? $data[ $list ] : array();
+				$rows[ $hash ] = $row;
+				$data[ $list ] = $rows;
+				return $data;
+			}
+		);
 	}
 
 	/** Seçilen depolar (bütünüyle, sonradan eklenen paketler dahil). "Tümü" seçiliyse boş. */
@@ -868,8 +922,7 @@ final class Panel {
 		}
 		$key   = 'flxu_' . bin2hex( random_bytes( 24 ) );
 		$hash  = hash( 'sha256', $key );
-		$sites = $this->panel_sites();
-		$sites[ $hash ] = array(
+		$row   = array(
 			'name'     => mb_substr( $name, 0, 80 ),
 			'packages' => $this->packages_from_post(),
 			'repos'    => $this->repos_from_post(),
@@ -877,24 +930,28 @@ final class Panel {
 			'active'   => true,
 			'created'  => gmdate( 'Y-m-d H:i' ) . ' UTC',
 		);
-		Settings::update( $this->data_dir, array( 'sites' => $sites ) );
-		$this->config['sites'][ $hash ] = $sites[ $hash ] + array( 'source' => 'panel' );
-		$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ), array( 'new_key' => $key, 'new_name' => $sites[ $hash ]['name'] ) );
+		$this->add_row( 'sites', $hash, $row );
+		$this->config['sites'][ $hash ] = $row + array( 'source' => 'panel' );
+		$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ), array( 'new_key' => $key, 'new_name' => $row['name'] ) );
 	}
 
 	private function do_update_site(): void {
-		$hash  = (string) ( $_POST['hash'] ?? '' );
-		$sites = $this->panel_sites();
-		if ( isset( $sites[ $hash ] ) ) {
-			$name = trim( (string) ( $_POST['name'] ?? '' ) );
-			if ( '' !== $name ) {
-				$sites[ $hash ]['name'] = mb_substr( $name, 0, 80 );
-			}
-			$sites[ $hash ]['packages'] = $this->packages_from_post();
-			$sites[ $hash ]['repos']    = $this->repos_from_post();
-			$sites[ $hash ]['channel']  = 'beta' === ( $_POST['channel'] ?? '' ) ? 'beta' : 'stable';
-			Settings::update( $this->data_dir, array( 'sites' => $sites ) );
+		$new  = array(
+			'packages' => $this->packages_from_post(),
+			'repos'    => $this->repos_from_post(),
+			'channel'  => 'beta' === ( $_POST['channel'] ?? '' ) ? 'beta' : 'stable',
+		);
+		$name = trim( (string) ( $_POST['name'] ?? '' ) );
+		if ( '' !== $name ) {
+			$new['name'] = mb_substr( $name, 0, 80 );
 		}
+		$this->change_row(
+			'sites',
+			(string) ( $_POST['hash'] ?? '' ),
+			static function ( array $site ) use ( $new ) {
+				return $new + $site;
+			}
+		);
 		$this->redirect( 'updated' );
 	}
 
@@ -1515,6 +1572,30 @@ var L = <?php echo json_encode( array(
 		<?php
 	}
 
+	/**
+	 * data/ site klasörünün içindeyse tarayıcı onu dışarıdan dener: web sunucusu kuralı uygulamıyorsa
+	 * (nginx, .htaccess kapalı) GitHub token'ı ve anahtarlar herkese açıktır.
+	 */
+	private function view_data_check(): void {
+		$root = (string) realpath( dirname( __DIR__ ) );
+		$data = (string) realpath( $this->data_dir );
+		if ( '' === $root || 0 !== strpos( $data . '/', $root . '/' ) ) {
+			return;
+		}
+		$path = implode( '/', array_map( 'rawurlencode', explode( '/', ltrim( substr( $data, strlen( $root ) ), '/' ) ) ) );
+		?>
+		<div class="banner err" id="data-open" hidden><?php echo __( '<b>data/ klasörü internete açık.</b> GitHub token\'ı ve anahtarlar okunabilir. Web sunucusunda data/ klasörünü kapatın (README: nginx) ya da FLX_UPDATE_DATA_DIR ile site klasörünün dışına taşıyın, sonra GitHub token\'ını yenileyin.' ); ?></div>
+		<script>
+		(function () {
+			var url = location.pathname.replace(/\/admin\/?.*$/, '') + '/<?php echo self::e( $path ); ?>/settings.json';
+			fetch(url, { method: 'HEAD', cache: 'no-store', credentials: 'omit' }).then(function (r) {
+				if (r.ok) { document.getElementById('data-open').hidden = false; }
+			}).catch(function () {});
+		})();
+		</script>
+		<?php
+	}
+
 	public function view_dashboard( array $args ): void {
 		$e        = array( __CLASS__, 'e' );
 		$token    = (string) $this->config['github_token'];
@@ -1538,6 +1619,7 @@ var L = <?php echo json_encode( array(
 		$states = $this->server->site_states();
 		$sites  = (array) $this->config['sites'];
 
+		$this->view_data_check();
 		if ( ! empty( $this->config['lockdown'] ) ) {
 			echo '<div class="banner err"><b>' . $e( __( 'Acil durdurma açık.' ) ) . '</b> ' . $e( __( 'Hiçbir siteye güncelleme, paket ya da uygulama dağıtılmıyor (503).' ) ) . ' <a href="#security">' . $e( __( 'Güvenlik' ) ) . '</a></div>';
 		} elseif ( ! empty( $this->config['public_off'] ) ) {
@@ -1854,6 +1936,7 @@ var L = <?php echo json_encode( array(
 				<h2><?php echo __( 'Parola değiştir' ); ?></h2>
 				<form method="post" autocomplete="off">
 					<?php echo $this->hidden( 'change_password' ); ?>
+					<label><?php echo __( 'Mevcut parola' ); ?></label><input type="password" name="current_password" autocomplete="current-password" required>
 					<label><?php echo __( 'Yeni parola' ); ?></label><input type="password" name="password" minlength="10" required>
 					<label><?php echo __( 'Tekrar' ); ?></label><input type="password" name="password2" minlength="10" required>
 					<p><button class="btn sec sm"><?php echo __( 'Değiştir' ); ?></button></p>

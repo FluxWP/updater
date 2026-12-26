@@ -1,4 +1,9 @@
 .git
+.github
+.gitignore
+tests
+dist
+*.md
 config.php
 data/*
 !data/.htaccess

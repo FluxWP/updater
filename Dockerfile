@@ -7,7 +7,7 @@ RUN a2enmod rewrite headers \
 
 WORKDIR /var/www/html
 COPY --chown=www-data:www-data . /var/www/html
-RUN rm -rf .git Dockerfile docker-compose.yml \
+RUN rm -rf .git Dockerfile docker-compose.yml .dockerignore \
  && mkdir -p data && chown -R www-data:www-data data
 
 # Zip önbelleği ve site durumu burada; kalıcı volume bağlayın.

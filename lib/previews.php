@@ -4,10 +4,13 @@ namespace FLXUpdate;
 
 final class Previews {
 	private $dir;
+	/** @var array İstek boyunca okunan kataloglar (her paket için yeniden çözülmesin). */
+	private $memo = array();
 	public function __construct( string $dir ) { $this->dir = rtrim( $dir, '/' ); }
 	public static function locale( string $locale ): bool { return (bool) preg_match( '/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}$/D', $locale ); }
 	private function file( string $repo ): string { return $this->dir . '/preview-catalogs/' . hash( 'sha256', strtolower( $repo ) ) . '.json'; }
 	private function write( string $file, array $value ): void {
+		$this->memo = array();
 		$dir = dirname( $file ); if ( ! is_dir( $dir ) ) { mkdir( $dir, 0750, true ); }
 		$tmp = tempnam( $dir, 'save-' );
 		if ( false === $tmp || false === file_put_contents( $tmp, json_encode( $value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR ) ) ) { throw new \RuntimeException( 'Could not cache package previews' ); }
@@ -16,7 +19,11 @@ final class Previews {
 	public function cached( string $repo ): array {
 		$file = $this->file( $repo ); return is_file( $file ) ? (array) json_decode( (string) file_get_contents( $file ), true ) : array();
 	}
-	public function read( string $slug, string $repo ): array { return (array) ( $this->cached( $repo )['packages'][ $slug ] ?? array() ); }
+	public function read( string $slug, string $repo ): array {
+		$key = strtolower( $repo );
+		if ( ! isset( $this->memo[ $key ] ) ) { $this->memo[ $key ] = $this->cached( $repo ); }
+		return (array) ( $this->memo[ $key ]['packages'][ $slug ] ?? array() );
+	}
 	public function checked( string $repo, string $error = '' ): void {
 		$data = $this->cached( $repo ); $data['checked_at'] = time(); $data['error'] = $error;
 		$this->write( $this->file( $repo ), $data );

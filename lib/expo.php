@@ -28,6 +28,8 @@
 
 namespace FLXUpdate;
 
+require_once __DIR__ . '/settings.php';
+
 final class Expo {
 
 	/** Her kanal/platform/runtime için saklanan güncelleme sayısı (geri almak için). */
@@ -38,6 +40,9 @@ final class Expo {
 
 	/** Cihazların gördüğü runtime kaydı en fazla bu sıklıkta yazılır (saniye). */
 	const SEEN_EVERY = 600;
+
+	/** Kaydı tutulan kanal sayısı. Kanal adı cihazdan gelir: sınırsız olsa state.json dışarıdan şişirilir. */
+	const SEEN_CHANNELS = 20;
 
 	const PLATFORMS = array( 'ios', 'android', 'macos', 'windows', 'linux' );
 
@@ -326,6 +331,9 @@ final class Expo {
 			$this->modify(
 				$brand,
 				static function ( array $s ) use ( $channel, $platform, $runtime, $now ) {
+					if ( ! isset( $s['channels'][ $channel ] ) && ! isset( $s['seen'][ $channel ] ) && count( (array) ( $s['seen'] ?? array() ) ) >= self::SEEN_CHANNELS ) {
+						return $s;
+					}
 					$seen = (array) ( $s['seen'][ $channel ][ $platform ] ?? array() );
 					if ( ! isset( $seen[ $runtime ] ) && count( $seen ) >= 50 ) {
 						asort( $seen );
@@ -1024,9 +1032,7 @@ final class Expo {
 	}
 
 	private function write( string $file, array $data ): void {
-		$tmp = $file . '.' . getmypid() . '.tmp';
-		file_put_contents( $tmp, json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
-		rename( $tmp, $file );
+		write_json_file( $file, $data );
 	}
 
 	private function json( array $data, int $code = 200 ): void {

@@ -38,6 +38,7 @@ final class I18n {
 			return;
 		}
 		self::$lang = $lang;
+		self::$map  = null;
 		if ( ! headers_sent() ) {
 			setcookie(
 				self::COOKIE,
@@ -63,8 +64,10 @@ final class I18n {
 
 	public static function t( string $tr ): string {
 		if ( 'tr' === self::lang() ) {
-			$english_keys = require __DIR__ . '/lang/tr.php';
-			return $english_keys[ $tr ] ?? $tr;
+			if ( null === self::$map ) {
+				self::$map = (array) require __DIR__ . '/lang/tr.php';
+			}
+			return self::$map[ $tr ] ?? $tr;
 		}
 		if ( null === self::$map ) {
 			$file      = __DIR__ . '/lang/' . self::lang() . '.php';

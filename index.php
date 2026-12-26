@@ -16,7 +16,20 @@ require __DIR__ . '/lib/admin-api.php';
 require __DIR__ . '/lib/expo.php';
 require __DIR__ . '/lib/announcements.php';
 
-$flx_config = FLXUpdate\load_config( __DIR__ );
+ini_set( 'display_errors', '0' );
+header_remove( 'X-Powered-By' );
+
+try {
+	$flx_config = FLXUpdate\load_config( __DIR__ );
+} catch ( Throwable $flx_error ) {
+	// Ayar dosyası bozuk: boş ayarla çalışmak kurulum ekranını yeniden açardı.
+	error_log( '[flx-update] ' . $flx_error->getMessage() );
+	http_response_code( 503 );
+	header( 'Content-Type: application/json; charset=utf-8' );
+	header( 'Cache-Control: no-store' );
+	echo '{"ok":false,"error":"Server settings are unavailable. See the PHP error log."}';
+	exit;
+}
 $flx_path   = (string) parse_url( $_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH );
 
 // Alt klasöre kurulduysa (ör. /update/), önekini at.

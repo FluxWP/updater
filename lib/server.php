@@ -10,8 +10,9 @@
 namespace FLXUpdate;
 
 require_once __DIR__ . '/catalog-meta.php';
+require_once __DIR__ . '/settings.php';
 
-const VERSION = '1.25.0';
+const VERSION = '1.27.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -52,6 +53,8 @@ final class Server {
 	private $preview_due = array();
 	private $finished    = false;
 	private $ob_level    = null;
+	private $apps_defer  = false;
+	private $apps_due    = array();
 
 	/** Yanıttan önce GitHub'a giden tek release isteğinin ve tüm okumanın üst sınırı (saniye). */
 	const FOREGROUND_TIMEOUT = 5;
@@ -137,6 +140,10 @@ final class Server {
 					}
 					$this->guard_country( array( 'anon' => true ) );
 				}
+				if ( 0 === strpos( $path, '/v1/app/' ) || 0 === strpos( $path, '/v1/fluxapp/' ) ) {
+					$this->route_apps( $path );
+					return;
+				}
 			}
 			if ( preg_match( '#^/v1/media/([a-z0-9][a-z0-9-]{0,63})/([a-f0-9]{64}\.(?:jpg|png|webp|svg))$#D', $path, $m ) ) {
 				$this->route_preview_media( $m[1], $m[2] ); return;
@@ -159,30 +166,6 @@ final class Server {
 			}
 			if ( preg_match( '#^/v1/download/([a-z0-9][a-z0-9-]*)/(latest|[0-9][0-9A-Za-z.+-]*)\.zip$#', $path, $m ) ) {
 				$this->route_download( $m[1], $m[2] );
-				return;
-			}
-			if ( '/v1/app/latest' === $path ) {
-				$this->route_app_latest();
-				return;
-			}
-			if ( preg_match( '#^/v1/app/download/(v[0-9][0-9A-Za-z.+-]*)/([A-Za-z0-9._-]+)$#', $path, $m ) ) {
-				$this->route_app_download( $m[1], $m[2] );
-				return;
-			}
-			if ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/latest$#', $path, $m ) ) {
-				$this->route_fluxapp_latest( $m[1] );
-				return;
-			}
-			if ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/tauri/([a-z0-9_-]+)/([a-z0-9_-]+)/([0-9][0-9A-Za-z.+-]*)$#', $path, $m ) ) {
-				$this->route_fluxapp_tauri( $m[1], $m[2], $m[3], $m[4] );
-				return;
-			}
-			if ( preg_match( '#^/v1/fluxapp/download/(fluxapp-v[0-9][0-9A-Za-z.+-]*)/([A-Za-z0-9._-]+)$#', $path, $m ) ) {
-				$this->route_fluxapp_download( $m[1], $m[2] );
-				return;
-			}
-			if ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/download/(macos|windows|windows-msi|linux|linux-deb)$#', $path, $m ) ) {
-				$this->route_fluxapp_download_latest( $m[1], $m[2] );
 				return;
 			}
 			if ( '/v1/webhook' === $path && 'POST' === $method ) {
@@ -209,13 +192,55 @@ final class Server {
 				header( 'Retry-After: 3600' );
 			}
 			$this->json( $out, $e->getCode() ?: 500 );
+			$this->after_apps();
 		} catch ( \Throwable $e ) {
 			error_log( '[flx-update] ' . $e->getMessage() );
 			$this->json( array( 'ok' => false, 'error' => 'Server error' ), 500 );
 		}
 	}
 
+	/** Uygulama uçları. Süresi geçmiş sürüm listesi hemen verilir, GitHub yanıttan sonra okunur. */
+	private function route_apps( string $path ): void {
+		if ( $this->can_finish_early() ) {
+			$this->apps_defer = true;
+			$this->ob_level   = ob_get_level();
+			ob_start();
+		}
+		if ( '/v1/app/latest' === $path ) {
+			$this->route_app_latest();
+		} elseif ( preg_match( '#^/v1/app/download/(v[0-9][0-9A-Za-z.+-]*)/([A-Za-z0-9._-]+)$#', $path, $m ) ) {
+			$this->route_app_download( $m[1], $m[2] );
+		} elseif ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/latest$#', $path, $m ) ) {
+			$this->route_fluxapp_latest( $m[1] );
+		} elseif ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/tauri/([a-z0-9_-]+)/([a-z0-9_-]+)/([0-9][0-9A-Za-z.+-]*)$#', $path, $m ) ) {
+			$this->route_fluxapp_tauri( $m[1], $m[2], $m[3], $m[4] );
+		} elseif ( preg_match( '#^/v1/fluxapp/download/(fluxapp-v[0-9][0-9A-Za-z.+-]*)/([A-Za-z0-9._-]+)$#', $path, $m ) ) {
+			$this->route_fluxapp_download( $m[1], $m[2] );
+		} elseif ( preg_match( '#^/v1/fluxapp/([a-z0-9][a-z0-9-]*)/download/(macos|windows|windows-msi|linux|linux-deb)$#', $path, $m ) ) {
+			$this->route_fluxapp_download_latest( $m[1], $m[2] );
+		} else {
+			throw new HttpError( 'Not found', 404 );
+		}
+		$this->after_apps();
+	}
 
+	/** Yanıttan sonra: süresi geçmiş uygulama listeleri. */
+	private function after_apps(): void {
+		if ( ! $this->apps_due ) {
+			return;
+		}
+		$due              = array_unique( $this->apps_due );
+		$this->apps_due   = array();
+		$this->apps_defer = false;
+		$this->finish_early();
+		foreach ( $due as $which ) {
+			try {
+				'app' === $which ? $this->app_releases() : $this->fluxapp_releases();
+			} catch ( \Throwable $e ) {
+				error_log( '[flx-update] ' . $which . ' releases: ' . $e->getMessage() );
+			}
+		}
+	}
 
 	/** Synchronize configured repositories; public UI never gets repository paths or GitHub credentials. */
 	public function sync_preview_sources( bool $fresh = false ): array {
@@ -272,7 +297,9 @@ final class Server {
 	public function preview_metadata( string $slug, array $site, array $release ): array {
 		$data = ( new Previews( $this->data_dir ) )->read( $slug, (string) ( $release['repo'] ?? '' ) );
 		$out = array( 'desc' => $data['desc'] ?? array(), 'website' => $data['website'] ?? array(), 'gallery' => array(), 'shots' => array(), 'icons' => array() );
-		$scope = ! empty( $site['anon'] ) ? '' : (string) ( $site['hash'] ?? '' ); $expiry = time() + 7 * DAY_SECONDS;
+		$scope = ! empty( $site['anon'] ) ? '' : (string) ( $site['hash'] ?? '' );
+		// Gün boyu aynı adres: her kontrolde değişirse tarayıcı ve site önbelleği işe yaramaz (6-7 gün geçerli).
+		$expiry = ( intdiv( time(), DAY_SECONDS ) + 7 ) * DAY_SECONDS;
 		$secret = (string) ( $this->config['secret'] ?? '' );
 		if ( '' === $secret ) { return $out; }
 		$url = function ( string $id ) use ( $slug, $scope, $expiry, $secret ): string {
@@ -297,7 +324,8 @@ final class Server {
 			if ( ! is_array( $conf ) || ( isset( $conf['active'] ) && ! $conf['active'] ) ) { throw new HttpError( 'Media access revoked', 403 ); }
 			$site = $conf + array( 'channel' => 'stable', 'packages' => array(), 'repos' => array() ); $site['hash'] = $scope; $site['anon'] = false;
 		} elseif ( ! empty( $this->config['public_off'] ) ) { throw new HttpError( 'Keyless access is disabled', 403 ); }
-		$this->guard_country( $site ); $catalog = $this->catalog( $site['channel'], $site );
+		$this->guard_country( $site ); $this->defer = true; $catalog = $this->catalog( $site['channel'], $site );
+		if ( ! isset( $catalog[ $slug ] ) && $this->refresh_due ) { $this->defer = false; $this->refresh_due = false; $catalog = $this->catalog( $site['channel'], $site ); }
 		if ( ! isset( $catalog[ $slug ] ) ) { throw new HttpError( 'Media not available', 404 ); }
 		$release = $catalog[ $slug ]; $repo = (string) ( $release['repo'] ?? '' ); $store = new Previews( $this->data_dir );
 		$metadata = $store->read( $slug, $repo ); $asset = $metadata['assets'][ $id ] ?? null;
@@ -321,7 +349,9 @@ final class Server {
 		$mime = array( 'jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'svg' => 'image/svg+xml' )[ pathinfo( $file, PATHINFO_EXTENSION ) ];
 		header( 'Content-Type: ' . $mime ); header( 'X-Content-Type-Options: nosniff' ); header( 'Referrer-Policy: no-referrer' );
 		if ( 'image/svg+xml' === $mime ) { header( "Content-Security-Policy: sandbox; default-src 'none'; style-src 'none'" ); }
-		header( 'Cache-Control: private, max-age=300' ); header( 'Content-Length: ' . filesize( $file ) ); readfile( $file );
+		// Dosya adı içeriğin özetidir: içerik değişirse adres de değişir.
+		header( 'Cache-Control: private, max-age=86400, immutable' ); header( 'Content-Length: ' . filesize( $file ) ); readfile( $file );
+		$this->after_download();
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -424,22 +454,27 @@ final class Server {
 			$res['assigned_key'] = $assigned;
 		}
 		$country = $this->request_country();
-		$this->json( $res );
+		$this->json( $res, 200, true );
 		if ( $this->defer ) {
 			$this->finish_early();
 		}
 
-		if ( '' !== $site['hash'] ) {
-			$this->remember_site( $site, $body );
-			if ( ! empty( $site['pending'] ) ) {
-				$this->claimed( $site['hash'] );
+		// Yanıt gitti: buradan sonraki bir hata yanıta ikinci bir gövde eklemesin.
+		try {
+			if ( '' !== $site['hash'] ) {
+				$this->remember_site( $site, $body );
+				if ( ! empty( $site['pending'] ) ) {
+					$this->claimed( $site['hash'] );
+				}
 			}
+			$this->stats()->record_check( $site, $body, $country );
+			if ( $this->defer ) {
+				$this->after_check();
+			}
+			$this->maybe_update_geo();
+		} catch ( \Throwable $e ) {
+			error_log( '[flx-update] after check: ' . $e->getMessage() );
 		}
-		$this->stats()->record_check( $site, $body, $country );
-		if ( $this->defer ) {
-			$this->after_check();
-		}
-		$this->maybe_update_geo();
 	}
 
 	/**
@@ -529,58 +564,15 @@ final class Server {
 			throw $e;
 		}
 		$this->guard_country( $site );
-		$release = null;
-		$denied  = false;
-		// latest.zip: sitenin görebildiği son kararlı sürüm (web sitesindeki "İndir" butonu için).
-		// Public paket anahtarsız iner; private paket yine site anahtarı ister.
-		if ( 'latest' === $version ) {
-			$best = null;
-			foreach ( $this->releases() as $r ) {
-				if ( $r['slug'] !== $slug || ! $r['asset_id'] || ( $r['prerelease'] && 'beta' !== $site['channel'] ) ) {
-					continue;
-				}
-				if ( ! $this->can_see( $site, $r ) ) {
-					$denied = true;
-					continue;
-				}
-				if ( ! $best || version_compare( $r['version'], $best['version'], '>' ) ) {
-					$best = $r;
-				}
-			}
-			if ( ! $best ) {
-				if ( $denied ) {
-					throw new HttpError( empty( $site['anon'] ) ? 'Package not allowed for this site' : 'Site key required', empty( $site['anon'] ) ? 403 : 401 );
-				}
-				throw new HttpError( 'Package not found', 404 );
-			}
-			$version = $best['version'];
-		}
-		foreach ( $this->releases() as $r ) {
-			if ( $r['slug'] !== $slug || $r['version'] !== $version || ! $r['asset_id'] ) {
-				continue;
-			}
-			if ( $this->can_see( $site, $r ) ) {
-				$release = $r;
-				break;
-			}
-			$denied = true;
-		}
-		if ( ! $release && $denied ) {
-			throw new HttpError( empty( $site['anon'] ) ? 'Package not allowed for this site' : 'Site key required', empty( $site['anon'] ) ? 403 : 401 );
-		}
-		if ( ! $release ) {
-			throw new HttpError( 'Version not found', 404 );
-		}
-		if ( $release['prerelease'] && 'beta' !== $site['channel'] ) {
-			throw new HttpError( 'Version not found', 404 );
-		}
-
-		$file = $this->zip_path( $slug, $version );
+		$release = $this->pick_release( $slug, $version, $site );
+		$version = (string) $release['version'];
+		$file    = $this->zip_path( $slug, $version );
+		$fetched = false;
 		if ( ! is_file( $file ) || filesize( $file ) !== (int) $release['size'] ) {
-			$this->fetch_asset( (string) $release['repo'], (int) $release['asset_id'], $file, ! empty( $release['public'] ), (int) $release['size'] );
+			$this->fetch_asset( (string) $release['repo'], (int) $release['asset_id'], $file, ! empty( $release['public'] ), (int) $release['size'], (string) ( $release['digest'] ?? '' ) );
+			$fetched = true;
 		}
 		@touch( $file ); // Eski sürüm: son indirmeden zip_temp_hours sonra silinir.
-		$this->prune_zips( $slug );
 
 		$this->log( 'download', ( empty( $site['anon'] ) ? $site['name'] : 'public' ) . ' ' . $slug . ' ' . $version );
 		$this->stats()->record_download( $site, $slug, (int) filesize( $file ), $this->request_country() );
@@ -590,7 +582,71 @@ final class Server {
 		header( 'Content-Disposition: attachment; filename="' . $slug . '.zip"' );
 		header( 'Cache-Control: private, no-store' );
 		header( 'X-Content-Type-Options: nosniff' );
+		@set_time_limit( 300 );
 		readfile( $file );
+		$this->after_download( $fetched ? $slug : '' );
+	}
+
+	/**
+	 * İstenen sürüm. "latest": sitenin görebildiği son kararlı sürüm (web sitesindeki "İndir" düğmesi).
+	 * Public paket anahtarsız iner, private paket site anahtarı ister. Listenin süresi geçmişse eldeki liste
+	 * kullanılır ve GitHub yanıttan sonra okunur; sürüm eldeki listede yoksa (yeni yayın) hemen okunur.
+	 */
+	private function pick_release( string $slug, string $version, array $site ): array {
+		$this->defer = true;
+		$hit         = $this->match_release( $slug, $version, $site );
+		if ( ! $hit['release'] && $this->refresh_due ) {
+			$this->defer       = false;
+			$this->refresh_due = false;
+			$hit               = $this->match_release( $slug, $version, $site );
+		}
+		if ( $hit['release'] ) {
+			return $hit['release'];
+		}
+		if ( $hit['denied'] ) {
+			throw new HttpError( empty( $site['anon'] ) ? 'Package not allowed for this site' : 'Site key required', empty( $site['anon'] ) ? 403 : 401 );
+		}
+		throw new HttpError( 'latest' === $version ? 'Package not found' : 'Version not found', 404 );
+	}
+
+	/** @return array{release:?array,denied:bool} */
+	private function match_release( string $slug, string $version, array $site ): array {
+		$out = array( 'release' => null, 'denied' => false );
+		foreach ( $this->releases() as $r ) {
+			if ( $r['slug'] !== $slug || ! $r['asset_id'] || ( 'latest' !== $version && $r['version'] !== $version ) ) {
+				continue;
+			}
+			if ( $r['prerelease'] && 'beta' !== $site['channel'] ) {
+				continue;
+			}
+			if ( ! $this->can_see( $site, $r ) ) {
+				$out['denied'] = true;
+				continue;
+			}
+			if ( ! $out['release'] || version_compare( $r['version'], $out['release']['version'], '>' ) ) {
+				$out['release'] = $r;
+			}
+		}
+		return $out;
+	}
+
+	/** İndirme gönderildikten sonra: süresi geçmiş listeyi yenile, yeni zip geldiyse eskilerini temizle. */
+	private function after_download( string $prune = '' ): void {
+		if ( ! $this->refresh_due && ! $this->full_due && '' === $prune ) {
+			$this->defer = false;
+			return;
+		}
+		if ( $this->can_finish_early() ) {
+			$this->finish_early();
+		}
+		try {
+			$this->after_check();
+			if ( '' !== $prune ) {
+				$this->prune_zips( $prune );
+			}
+		} catch ( \Throwable $e ) {
+			error_log( '[flx-update] after download: ' . $e->getMessage() );
+		}
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -604,24 +660,7 @@ final class Server {
 	private function route_signature( string $slug, string $version ): void {
 		$site = $this->auth_site();
 		$this->guard_country( $site );
-		$release = null;
-		$denied  = false;
-		foreach ( $this->releases() as $r ) {
-			if ( $r['slug'] !== $slug || $r['version'] !== $version || ! $r['asset_id'] ) {
-				continue;
-			}
-			if ( $this->can_see( $site, $r ) ) {
-				$release = $r;
-				break;
-			}
-			$denied = true;
-		}
-		if ( ! $release && $denied ) {
-			throw new HttpError( empty( $site['anon'] ) ? 'Package not allowed for this site' : 'Site key required', empty( $site['anon'] ) ? 403 : 401 );
-		}
-		if ( ! $release || ( $release['prerelease'] && 'beta' !== $site['channel'] ) ) {
-			throw new HttpError( 'Version not found', 404 );
-		}
+		$release = $this->pick_release( $slug, $version, $site );
 		if ( empty( $release['sig_asset_id'] ) ) {
 			throw new HttpError( 'This version is not signed', 404, 'unsigned' );
 		}
@@ -640,10 +679,13 @@ final class Server {
 				}
 			}
 		}
+		$body = trim( $body );
 		header( 'Content-Type: application/json' );
+		header( 'Content-Length: ' . strlen( $body ) );
 		header( 'Cache-Control: private, no-store' );
 		header( 'X-Content-Type-Options: nosniff' );
-		echo trim( $body );
+		echo $body;
+		$this->after_download();
 	}
 
 	/** {"v":1,"kid":"<16 hex>","sig":"<64 bayt base64>"} biçiminde mi. İçeriği burada doğrulanmaz (anahtar sitede). */
@@ -725,12 +767,20 @@ final class Server {
 		$stamp = $this->data_dir . '/zips/.pruned';
 		if ( is_dir( $this->data_dir . '/zips' ) && ( ! is_file( $stamp ) || time() - (int) filemtime( $stamp ) > 3600 ) ) {
 			$this->prune_zips();
+			foreach ( (array) glob( $this->data_dir . '/asset-urls/*' ) as $f ) {
+				if ( time() - (int) @filemtime( $f ) > 3600 ) {
+					@unlink( $f );
+				}
+			}
 		}
 		$this->prune_log();
 	}
 
 	/** access.log satırları LOG_DAYS günden eski olunca silinir (günde bir kez bakılır). */
 	const LOG_DAYS = 90;
+
+	/** Dosya bu boyutu geçince eski yarısı silinir (dışarıdan yağan istekler diski doldurmasın). */
+	const LOG_BYTES = 4194304;
 
 	private function prune_log(): void {
 		$file  = $this->data_dir . '/access.log';
@@ -763,7 +813,7 @@ final class Server {
 		return $this->data_dir . '/zips/' . $slug . '/' . $slug . '-' . preg_replace( '/[^0-9A-Za-z.+-]/', '', $version ) . '.zip';
 	}
 
-	private function fetch_asset( string $repo, int $asset_id, string $file, bool $public = false, int $expected_size = 0 ): void {
+	private function fetch_asset( string $repo, int $asset_id, string $file, bool $public = false, int $expected_size = 0, string $digest = '' ): void {
 		$dir = dirname( $file );
 		if ( ! is_dir( $dir ) && ! mkdir( $dir, 0750, true ) && ! is_dir( $dir ) ) {
 			throw new \RuntimeException( 'Cannot create ' . $dir );
@@ -780,15 +830,29 @@ final class Server {
 				}
 			}
 			$tmp = $file . '.part';
-			$fp  = fopen( $tmp, 'wb' );
-			$this->github( '/repos/' . $repo . '/releases/assets/' . $asset_id, 'application/octet-stream', $fp, ! $public );
-			fclose( $fp );
-			$zip_magic = file_get_contents( $tmp, false, null, 0, 2 );
-			if ( 'PK' !== $zip_magic ) {
+			try {
+				$fp = fopen( $tmp, 'wb' );
+				try {
+					$this->github( '/repos/' . $repo . '/releases/assets/' . $asset_id, 'application/octet-stream', $fp, ! $public );
+				} finally {
+					fclose( $fp );
+				}
+				clearstatcache( true, $tmp );
+				if ( 'PK' !== file_get_contents( $tmp, false, null, 0, 2 ) ) {
+					throw new \RuntimeException( 'Downloaded asset is not a zip' );
+				}
+				// Yarım kalan (dolu disk, kopan bağlantı) ya da GitHub'ın bildirdiğinden farklı dosya dağıtılmaz.
+				if ( $expected_size > 0 && (int) filesize( $tmp ) !== $expected_size ) {
+					throw new \RuntimeException( 'Downloaded asset has the wrong size' );
+				}
+				if ( '' !== $digest && ! hash_equals( $digest, (string) hash_file( 'sha256', $tmp ) ) ) {
+					throw new \RuntimeException( 'Downloaded asset does not match its GitHub digest' );
+				}
+				rename( $tmp, $file );
+			} catch ( \Throwable $e ) {
 				@unlink( $tmp );
-				throw new \RuntimeException( 'Downloaded asset is not a zip' );
+				throw $e;
 			}
-			rename( $tmp, $file );
 		} finally {
 			flock( $lock, LOCK_UN );
 			fclose( $lock );
@@ -858,32 +922,163 @@ final class Server {
 		if ( ! $asset_id ) {
 			throw new HttpError( 'File not found', 404 );
 		}
-		$url = $this->github_redirect( '/repos/' . $this->config['app_repo'] . '/releases/assets/' . $asset_id );
+		$url = $this->asset_url( (string) $this->config['app_repo'], $asset_id );
 		$this->log( 'app', $tag . ' ' . $name );
 		header( 'Cache-Control: no-store' );
 		header( 'Location: ' . $url, true, 302 );
 	}
 
-	/** Uygulama release'leri (önbellekli). Tag biçimi: v<sürüm>. */
-	public function app_releases(): array {
-		$repo = (string) $this->config['app_repo'];
+	/** GitHub'ın verdiği kısa ömürlü indirme adresi bu kadar saniye yeniden kullanılır (adres birkaç dakika geçerli). */
+	const ASSET_URL_TTL = 120;
+
+	/**
+	 * Uygulama dosyasının indirme adresi. Önbelleksiz her anahtarsız indirme GitHub kotasından bir istek
+	 * harcar; dışarıdan yağan istek kotayı bitirip paket listesini de durdururdu.
+	 */
+	private function asset_url( string $repo, int $asset_id ): string {
+		$dir = $this->data_dir . '/asset-urls';
+		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0750, true ) && ! is_dir( $dir ) ) {
+			return $this->github_redirect( '/repos/' . $repo . '/releases/assets/' . $asset_id );
+		}
+		$file = $dir . '/' . $asset_id . '.json';
+		$read = function () use ( $file, $repo ) {
+			$c = $this->read_json( $file );
+			if ( ( $c['repo'] ?? '' ) !== $repo ) {
+				return '';
+			}
+			if ( ! empty( $c['failed'] ) && time() - (int) $c['at'] < 30 ) {
+				throw new HttpError( 'Download unavailable', 502 );
+			}
+			return time() - (int) ( $c['at'] ?? 0 ) < self::ASSET_URL_TTL ? (string) ( $c['url'] ?? '' ) : '';
+		};
+		$url  = $read();
+		if ( '' !== $url ) {
+			return $url;
+		}
+		$this->with_lock(
+			$file,
+			function () use ( $file, $repo, $asset_id, $read, &$url ) {
+				$url = $read(); // Kilidi beklerken başka istek almış olabilir.
+				if ( '' !== $url ) {
+					return;
+				}
+				try {
+					$url = $this->github_redirect( '/repos/' . $repo . '/releases/assets/' . $asset_id );
+				} catch ( \Throwable $e ) {
+					$this->write_json( $file, array( 'at' => time(), 'repo' => $repo, 'failed' => true ) );
+					throw $e;
+				}
+				$this->write_json( $file, array( 'at' => time(), 'repo' => $repo, 'url' => $url ) );
+			}
+		);
+		return $url;
+	}
+
+	/** Uygulama listesi bu süreden (saniye) eskiyse yanıttan önce okunur. */
+	const APPS_STALE_MAX = 86400;
+
+	/**
+	 * Uygulama release listeleri için ortak önbellek: tek istek okur, diğerleri eldeki listeyi alır; süresi
+	 * geçmiş liste hemen verilip yanıttan sonra yenilenir; hata olursa RELEASE_BACKOFF saniye yeniden denenmez.
+	 *
+	 * @param callable $fetch Ham GitHub listesinden öğe dizisi döner.
+	 */
+	private function app_list( string $which, string $repo, callable $fetch ): array {
 		if ( '' === $repo ) {
 			return array();
 		}
-		$file  = $this->data_dir . '/app-releases.json';
-		$cache = $this->read_json( $file );
-		if ( isset( $cache['at'], $cache['items'] ) && ( $cache['repo'] ?? '' ) === $repo && time() - (int) $cache['at'] < (int) $this->config['cache_ttl'] ) {
+		$file  = $this->data_dir . '/' . $which . '-releases.json';
+		$load  = function () use ( $file, $repo ) {
+			$c = $this->read_json( $file );
+			return ( $c['repo'] ?? '' ) === $repo ? $c : array();
+		};
+		$ready = function ( array $c ) {
+			if ( isset( $c['items'] ) && time() - (int) ( $c['at'] ?? 0 ) < (int) $this->config['cache_ttl'] ) {
+				return $c['items'];
+			}
+			if ( (int) ( $c['fail_until'] ?? 0 ) > time() ) {
+				if ( isset( $c['items'] ) ) {
+					return $c['items'];
+				}
+				throw new HttpError( 'Release list unavailable', 502 );
+			}
+			return null;
+		};
+		$cache = $load();
+		$items = $ready( $cache );
+		if ( null !== $items ) {
+			return $items;
+		}
+		if ( $this->apps_defer && isset( $cache['items'] ) && time() - (int) ( $cache['read_at'] ?? 0 ) < self::APPS_STALE_MAX ) {
+			$this->apps_due[] = $which;
 			return $cache['items'];
 		}
-		try {
-			$list = json_decode( $this->github( '/repos/' . $repo . '/releases?per_page=30' ), true );
-		} catch ( \Throwable $e ) {
-			error_log( '[flx-update] app releases: ' . $e->getMessage() );
-			if ( isset( $cache['items'] ) ) {
-				return $cache['items'];
-			}
-			throw new HttpError( 'Release list unavailable', 502 );
+		if ( ! is_dir( $this->data_dir ) ) {
+			@mkdir( $this->data_dir, 0750, true );
 		}
+		$lock = @fopen( $file . '.lock', 'c' );
+		if ( ! $lock ) {
+			throw new HttpError( 'Release list unavailable', 503 );
+		}
+		try {
+			if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
+				if ( isset( $cache['items'] ) ) {
+					return $cache['items'];
+				}
+				flock( $lock, LOCK_EX );
+			}
+			$cache = $load();
+			$items = $ready( $cache );
+			if ( null !== $items ) {
+				return $items;
+			}
+			try {
+				$items = $fetch();
+			} catch ( \Throwable $e ) {
+				error_log( '[flx-update] ' . $which . ' releases: ' . $e->getMessage() );
+				$cache['repo']       = $repo;
+				$cache['fail_until'] = time() + self::RELEASE_BACKOFF;
+				$this->write_json( $file, $cache );
+				if ( isset( $cache['items'] ) ) {
+					return $cache['items'];
+				}
+				throw new HttpError( 'Release list unavailable', 502 );
+			}
+			$this->write_json( $file, array( 'at' => time(), 'read_at' => time(), 'repo' => $repo, 'items' => $items ) );
+			return $items;
+		} finally {
+			flock( $lock, LOCK_UN );
+			fclose( $lock );
+		}
+	}
+
+	/** Uygulama listelerini süresi geçmiş sayar (silmez): bir sonraki istek beklemez. */
+	private function expire_apps(): void {
+		foreach ( array( 'app', 'fluxapp' ) as $which ) {
+			$file  = $this->data_dir . '/' . $which . '-releases.json';
+			$cache = $this->read_json( $file );
+			if ( $cache ) {
+				$cache['at'] = 0;
+				unset( $cache['fail_until'] );
+				$this->write_json( $file, $cache );
+			}
+		}
+	}
+
+	/** Uygulama release'leri (önbellekli). Tag biçimi: v<sürüm>. */
+	public function app_releases(): array {
+		$repo = (string) $this->config['app_repo'];
+		return $this->app_list(
+			'app',
+			$repo,
+			function () use ( $repo ) {
+				return $this->fetch_app_releases( $repo );
+			}
+		);
+	}
+
+	private function fetch_app_releases( string $repo ): array {
+		$list  = json_decode( $this->github( '/repos/' . $repo . '/releases?per_page=30' ), true );
 		$items = array();
 		foreach ( is_array( $list ) ? $list : array() as $rel ) {
 			if ( ! empty( $rel['draft'] ) || ! preg_match( '/^v([0-9][0-9A-Za-z.+-]*)$/', (string) ( $rel['tag_name'] ?? '' ), $m ) ) {
@@ -906,7 +1101,6 @@ final class Server {
 				'assets'       => $assets,
 			);
 		}
-		$this->write_json( $file, array( 'at' => time(), 'repo' => $repo, 'items' => $items ) );
 		return $items;
 	}
 
@@ -1029,9 +1223,15 @@ final class Server {
 		if ( isset( $cache[ (string) $asset_id ] ) ) {
 			return (string) $cache[ (string) $asset_id ];
 		}
+		$failed = $this->data_dir . '/.fluxapp-sig-failed';
+		clearstatcache( true, $failed );
+		if ( is_file( $failed ) && time() - (int) filemtime( $failed ) < self::RELEASE_BACKOFF ) {
+			return '';
+		}
 		try {
-			$sig = trim( $this->github( '/repos/' . $this->fluxapp_repo() . '/releases/assets/' . $asset_id, 'application/octet-stream' ) );
+			$sig = trim( $this->github( '/repos/' . $this->fluxapp_repo() . '/releases/assets/' . $asset_id, 'application/octet-stream', null, true, 16384, 15 ) );
 		} catch ( \Throwable $e ) {
+			@touch( $failed );
 			error_log( '[flx-update] fluxapp sig: ' . $e->getMessage() );
 			return '';
 		}
@@ -1058,7 +1258,7 @@ final class Server {
 		if ( ! $asset_id ) {
 			throw new HttpError( 'File not found', 404 );
 		}
-		$url = $this->github_redirect( '/repos/' . $this->fluxapp_repo() . '/releases/assets/' . $asset_id );
+		$url = $this->asset_url( $this->fluxapp_repo(), $asset_id );
 		$this->log( 'fluxapp', $tag . ' ' . $name );
 		header( 'Cache-Control: no-store' );
 		header( 'Location: ' . $url, true, 302 );
@@ -1085,27 +1285,24 @@ final class Server {
 	 * Paket release'leri aynı depoda olduğundan iki sayfa okunur.
 	 */
 	public function fluxapp_releases(): array {
-		$repo  = $this->fluxapp_repo();
-		$file  = $this->data_dir . '/fluxapp-releases.json';
-		$cache = $this->read_json( $file );
-		if ( isset( $cache['at'], $cache['items'] ) && ( $cache['repo'] ?? '' ) === $repo && time() - (int) $cache['at'] < (int) $this->config['cache_ttl'] ) {
-			return $cache['items'];
-		}
+		$repo = $this->fluxapp_repo();
+		return $this->app_list(
+			'fluxapp',
+			$repo,
+			function () use ( $repo ) {
+				return $this->fetch_fluxapp_releases( $repo );
+			}
+		);
+	}
+
+	private function fetch_fluxapp_releases( string $repo ): array {
 		$list = array();
-		try {
-			for ( $page = 1; $page <= 2; $page++ ) {
-				$chunk = json_decode( $this->github( '/repos/' . $repo . '/releases?per_page=100&page=' . $page ), true );
-				$list  = array_merge( $list, is_array( $chunk ) ? $chunk : array() );
-				if ( ! is_array( $chunk ) || count( $chunk ) < 100 ) {
-					break;
-				}
+		for ( $page = 1; $page <= 2; $page++ ) {
+			$chunk = json_decode( $this->github( '/repos/' . $repo . '/releases?per_page=100&page=' . $page ), true );
+			$list  = array_merge( $list, is_array( $chunk ) ? $chunk : array() );
+			if ( ! is_array( $chunk ) || count( $chunk ) < 100 ) {
+				break;
 			}
-		} catch ( \Throwable $e ) {
-			error_log( '[flx-update] fluxapp releases: ' . $e->getMessage() );
-			if ( isset( $cache['items'] ) ) {
-				return $cache['items'];
-			}
-			throw new HttpError( 'Release list unavailable', 502 );
 		}
 		$items = array();
 		foreach ( $list as $rel ) {
@@ -1139,7 +1336,6 @@ final class Server {
 				'brands'       => $brands,
 			);
 		}
-		$this->write_json( $file, array( 'at' => time(), 'repo' => $repo, 'items' => $items ) );
 		return $items;
 	}
 
@@ -1159,8 +1355,7 @@ final class Server {
 			throw new HttpError( 'Bad signature', 401 );
 		}
 		$this->expire_releases();
-		@unlink( $this->data_dir . '/app-releases.json' );
-		@unlink( $this->data_dir . '/fluxapp-releases.json' );
+		$this->expire_apps();
 		$this->log( 'webhook', (string) ( $_SERVER['HTTP_X_GITHUB_EVENT'] ?? '' ) );
 		$this->json( array( 'ok' => true, 'flushed' => true ) );
 		// Refresh GitHub manifests after the release response; media blobs remain lazy.
@@ -1178,6 +1373,14 @@ final class Server {
 		} catch ( \Throwable $e ) {
 			$this->log( 'media', $e->getMessage() );
 		}
+		// Yalnız kullanılan (önbelleği olan) uygulama listeleri.
+		foreach ( array( 'app', 'fluxapp' ) as $which ) {
+			if ( is_file( $this->data_dir . '/' . $which . '-releases.json' ) ) {
+				$this->apps_due[] = $which;
+			}
+		}
+		$this->finished = true;
+		$this->after_apps();
 	}
 
 	/** Sitelerin son bildirdiği durum (sites.json): hash => {...}. */
@@ -1362,8 +1565,7 @@ final class Server {
 		( new Previews( $this->data_dir ) )->invalidate();
 		foreach ( glob( $this->data_dir . '/preview-media-locks/*.failed' ) ?: array() as $failure ) { unlink( $failure ); }
 		$this->expire_releases();
-		@unlink( $this->data_dir . '/app-releases.json' );
-		@unlink( $this->data_dir . '/fluxapp-releases.json' );
+		$this->expire_apps();
 		@unlink( $this->data_dir . '/gh-repos.json' );
 		@unlink( $this->data_dir . '/gh-rate.json' );
 	}
@@ -1514,6 +1716,11 @@ final class Server {
 				$ip = $real;
 			}
 		}
+		// IPv6'da bir istemcinin elinde en az bir /64 vardır: adres adres saymak sınırı boşa çıkarır.
+		$bin = false !== strpos( $ip, ':' ) ? @inet_pton( $ip ) : false;
+		if ( is_string( $bin ) && 16 === strlen( $bin ) && 0 !== strncmp( $bin, str_repeat( "\0", 10 ) . "\xff\xff", 12 ) ) {
+			$ip = bin2hex( substr( $bin, 0, 8 ) ) . '/64';
+		}
 		return '' !== $ip ? $ip : 'unknown';
 	}
 
@@ -1633,7 +1840,7 @@ final class Server {
 		// Site anahtarı 192 bit rastgeledir; deneme sınırı konmaz. Paylaşımlı barındırmada aynı çıkış IP'sindeki
 		// tek hatalı site, geçerli anahtarlı komşularını da kilitlerdi.
 		if ( strlen( $key ) < 20 ) {
-			$this->log( 'auth-fail', $this->request_country() );
+			$this->log_auth_fail();
 			throw new HttpError( 'Invalid site key', 403 );
 		}
 		$hash = hash( 'sha256', $key );
@@ -1661,7 +1868,7 @@ final class Server {
 				return $site;
 			}
 		}
-		$this->log( 'auth-fail', $this->request_country() );
+		$this->log_auth_fail();
 		throw new HttpError( 'Invalid site key', 403 );
 	}
 
@@ -1878,14 +2085,17 @@ final class Server {
 				$pkgs = array();
 				foreach ( (array) ( $body['packages'] ?? array() ) as $slug => $ver ) {
 					if ( is_string( $slug ) && preg_match( '/^[a-z0-9-]{1,64}$/', $slug ) && is_scalar( $ver ) ) {
-						$pkgs[ $slug ] = substr( (string) $ver, 0, 32 );
+						$pkgs[ $slug ] = clean_text( $ver, 32 );
+					}
+					if ( count( $pkgs ) >= 200 ) {
+						break;
 					}
 				}
 				$all[ $site['hash'] ] = array(
 					'name'      => $site['name'],
 					'url'       => (string) ( $body['site'] ?? '' ),
-					'wp'        => substr( (string) ( $body['wp'] ?? '' ), 0, 20 ),
-					'php'       => substr( (string) ( $body['php'] ?? '' ), 0, 20 ),
+					'wp'        => clean_text( $body['wp'] ?? '', 20 ),
+					'php'       => clean_text( $body['php'] ?? '', 20 ),
 					'packages'  => $pkgs,
 					'last_seen' => gmdate( 'Y-m-d H:i' ) . ' UTC',
 					'last_seen_ts' => time(),
@@ -2377,6 +2587,21 @@ final class Server {
 	}
 
 	private function owned( array $items ): array {
+		// Eski listede deponun o günkü görünürlüğü yazar. Panelde private yapılan ya da çıkarılan depo, liste
+		// yenilenene kadar anahtarsız dağıtılmasın: geçerli olan şimdiki ayardır.
+		$now = array();
+		foreach ( $this->repos() as $src ) {
+			$now[ strtolower( $src['repo'] ) ] = $src['public'];
+		}
+		foreach ( $items as $i => $r ) {
+			$repo = strtolower( (string) ( $r['repo'] ?? '' ) );
+			if ( ! isset( $now[ $repo ] ) ) {
+				unset( $items[ $i ] );
+				continue;
+			}
+			$items[ $i ]['public'] = $now[ $repo ];
+		}
+		$items = array_values( $items );
 		return self::owned_only( $items, self::resolve_owners( $items, $this->owners(), $this->repo_names() ) );
 	}
 
@@ -2564,6 +2789,7 @@ final class Server {
 			'asset_id'       => $asset ? (int) $asset['id'] : 0,
 			'size'           => $asset ? (int) $asset['size'] : 0,
 			'sig_asset_id'   => $sig ? (int) $sig['id'] : 0,
+			'digest'         => $asset && preg_match( '/^sha256:([a-f0-9]{64})$/D', (string) ( $asset['digest'] ?? '' ), $dm ) ? $dm[1] : '',
 			'changelog_html' => self::markdown( $body ),
 		);
 	}
@@ -2592,6 +2818,7 @@ final class Server {
 			array(
 				CURLOPT_HTTPHEADER     => $headers,
 				CURLOPT_FOLLOWLOCATION => true,
+				CURLOPT_REDIR_PROTOCOLS => $this->github_protocols(),
 				CURLOPT_MAXREDIRS      => 5,
 				CURLOPT_CONNECTTIMEOUT => 10,
 				CURLOPT_TIMEOUT        => $sink ? 300 : $timeout,
@@ -2649,6 +2876,7 @@ final class Server {
 			array(
 				CURLOPT_HTTPHEADER     => $headers,
 				CURLOPT_FOLLOWLOCATION => true,
+				CURLOPT_REDIR_PROTOCOLS => $this->github_protocols(),
 				CURLOPT_MAXREDIRS      => 5,
 				CURLOPT_CONNECTTIMEOUT => 10,
 				CURLOPT_TIMEOUT        => $timeout,
@@ -2673,6 +2901,11 @@ final class Server {
 			throw new \RuntimeException( 'GitHub HTTP ' . $code . ' for ' . $path );
 		}
 		return array( 'code' => $code, 'body' => 304 === $code ? '' : (string) $res, 'etag' => 304 === $code ? $etag : $got );
+	}
+
+	/** Token taşıyan istek düz http'ye yönlendirilmez (testteki yerel http sunucusu hariç). */
+	private function github_protocols(): int {
+		return 0 === stripos( (string) $this->config['github_api'], 'http://' ) ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS;
 	}
 
 	/** Asset indirme adresi: GitHub'ın verdiği yönlendirmeyi izlemeden döner. */
@@ -2764,14 +2997,26 @@ final class Server {
 		return ( $https ? 'https' : 'http' ) . '://' . $host;
 	}
 
-	private function json( $data, int $code = 200 ): void {
+	/** $gzip: büyük yanıt (site kontrolü) istemci destekliyorsa sıkıştırılır; web sunucusu sıkıştırmasa da küçük gider. */
+	private function json( $data, int $code = 200, bool $gzip = false ): void {
+		$out = (string) json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 		if ( ! headers_sent() ) {
 			http_response_code( $code );
 			header( 'Content-Type: application/json; charset=utf-8' );
 			header( 'Cache-Control: no-store' );
 			header( 'X-Content-Type-Options: nosniff' );
+			if ( $gzip && strlen( $out ) > 4096 && 'cli' !== PHP_SAPI && function_exists( 'gzencode' )
+				&& preg_match( '/\bgzip\b(?!\s*;\s*q=0(?:\.0*)?(?:\s|,|$))/i', (string) ( $_SERVER['HTTP_ACCEPT_ENCODING'] ?? '' ) )
+				&& ! filter_var( ini_get( 'zlib.output_compression' ), FILTER_VALIDATE_BOOLEAN ) ) {
+				$small = gzencode( $out, 5 );
+				if ( is_string( $small ) ) {
+					$out = $small;
+					header( 'Content-Encoding: gzip' );
+					header( 'Vary: Accept-Encoding' );
+				}
+			}
 		}
-		echo json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		echo $out;
 	}
 
 	private function read_json( string $file ): array {
@@ -2786,9 +3031,7 @@ final class Server {
 		if ( ! is_dir( $this->data_dir ) ) {
 			mkdir( $this->data_dir, 0750, true );
 		}
-		$tmp = $file . '.' . getmypid() . '.tmp';
-		file_put_contents( $tmp, json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
-		rename( $tmp, $file );
+		write_json_file( $file, $data );
 	}
 
 	private function with_lock( string $file, callable $fn ): void {
@@ -2810,6 +3053,40 @@ final class Server {
 			return;
 		}
 		$line = gmdate( 'c' ) . "\t" . $type . "\t" . str_replace( array( "\n", "\r", "\t" ), ' ', $msg ) . "\n";
-		file_put_contents( $this->data_dir . '/access.log', $line, FILE_APPEND | LOCK_EX );
+		$file = $this->data_dir . '/access.log';
+		@file_put_contents( $file, $line, FILE_APPEND | LOCK_EX );
+		clearstatcache( true, $file );
+		if ( (int) @filesize( $file ) > self::LOG_BYTES ) {
+			$this->trim_log( $file );
+		}
+	}
+
+	private function trim_log( string $file ): void {
+		$fh = @fopen( $file, 'c+' );
+		if ( ! $fh ) {
+			return;
+		}
+		flock( $fh, LOCK_EX );
+		if ( (int) fstat( $fh )['size'] > self::LOG_BYTES ) {
+			fseek( $fh, -intdiv( self::LOG_BYTES, 2 ), SEEK_END );
+			fgets( $fh ); // Yarım kalan satır.
+			$tail = (string) stream_get_contents( $fh );
+			ftruncate( $fh, 0 );
+			rewind( $fh );
+			fwrite( $fh, $tail );
+		}
+		flock( $fh, LOCK_UN );
+		fclose( $fh );
+	}
+
+	/** Hatalı site anahtarı: en çok 10 saniyede bir yazılır; yoksa yağan istekler yönetici kayıtlarını günlükten iter. */
+	private function log_auth_fail(): void {
+		$stamp = $this->data_dir . '/.auth-fail';
+		clearstatcache( true, $stamp );
+		if ( is_file( $stamp ) && time() - (int) filemtime( $stamp ) < 10 ) {
+			return;
+		}
+		@touch( $stamp );
+		$this->log( 'auth-fail', $this->request_country() );
 	}
 }

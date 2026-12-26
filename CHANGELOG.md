@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.27.0
+Security review of the server. Every item below was reproduced on a running copy first; `tests/hardening.php` keeps them fixed.
+
+- **Data loss:** a site with a valid key (or a manager key) could send text that is not valid UTF-8 and empty `data/sites.json` or `data/settings.json`, which deletes the password, the keys and the GitHub token and reopens the setup screen. Data files are now replaced only by a complete, valid new file; a full disk no longer truncates them either. If `settings.json` is damaged the server answers `503` instead of starting as a new installation.
+- **Password change needs the current password**, on /admin and over the admin API (`change_password` with `current_password`). Before, a leaked manager key was enough to take over the panel. Wrong attempts are throttled and logged.
+- **GitHub quota:** every keyless app download made one GitHub request with the server's token, so anyone could use up the hourly quota and stop updates for all sites. The download address is now reused for 2 minutes, the app release lists are read by one request at a time and refreshed after the response, and a failing GitHub is asked again after a minute instead of on every request.
+- **Public to private:** a repository switched to private (or removed) stops being served without a key at once, not only after the next release list refresh.
+- **GitHub token:** /admin warns in red when `data/` can be opened from the internet (nginx without the rule, `.htaccess` ignored). `data/.htaccess` is recreated when missing (empty Docker volume). Requests that carry the token never follow a redirect to plain http.
+- Package files are checked against the size and SHA-256 digest GitHub reports before they are stored; a truncated download is not served.
+- Deleting or disabling a key cannot be undone by another request that saves at the same moment.
+- Limits on what strangers can make the server store: keyless sites per day in the statistics, OTA channels, `access.log` (4 MB). Failed sign-ins from IPv6 are counted per /64.
+- The panel sends a Content-Security-Policy and HSTS (on https); `X-Powered-By` is removed. `tests/`, documents and Docker files are not reachable from the web and not in the Docker image.
+
+Distribution:
+
+- Downloads, signatures and preview images no longer wait for GitHub when the release list is stale (measured: 9 s to the first byte with a slow GitHub, now immediate). Cleanup and refresh run after the file is sent. A version that is not in the stale list is still looked up at once.
+- `/v1/check` is compressed when the client accepts gzip and the web server does not already do it: 280 KB becomes 81 KB for the current catalog.
+- Preview image addresses stay the same for a day, so browsers and sites can cache them.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.
