@@ -39,3 +39,5 @@ jobs:
         run: php tests/perf-check.php
       - name: Check answers before GitHub
         run: php tests/deferred-check.php
+      - name: Two-step sign-in
+        run: php tests/totp.php
