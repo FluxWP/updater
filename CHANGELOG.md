@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.26.0
+- Panel design refresh: sticky section navigation that highlights the section in view, rounded cards with soft shadow, 40 px form controls with focus rings, tidier tables and buttons, and a dark theme that follows the system setting. Better spacing on phones. No behaviour change.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.
