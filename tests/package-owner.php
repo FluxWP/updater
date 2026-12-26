@@ -10,6 +10,10 @@ function same( $actual, $expected, string $message ): void {
 function rel( string $slug, string $version, string $repo, bool $is_public, string $at ): array {
 	return array( 'slug' => $slug, 'version' => $version, 'repo' => $repo, 'public' => $is_public, 'published_at' => $at, 'asset_id' => 1, 'prerelease' => false );
 }
+function catalog_has( $s, string $slug, string $repo ): bool {
+	$c = $s->catalog( 'stable' );
+	return isset( $c[ $slug ] ) && $c[ $slug ]['repo'] === $repo;
+}
 function tags( array $items ): array {
 	return array_map(
 		static function ( $r ) {
@@ -118,6 +122,18 @@ same(
 $call( 'learn_owners', $items );
 $saved = json_decode( (string) file_get_contents( $dir . '/owners.json' ), true );
 same( array( $saved['owners']['extra-plugin']['repo'], $saved['owners']['extra-plugin']['by'] ), array( 'Org/school', 'panel' ), 'A later read keeps the manual owner' );
+
+// An old copy left behind in the previous repository can be dismissed; a higher version brings the warning back.
+same( $s->dismiss_conflict( 'extra-plugin', 'Org/nowhere' ), false, 'Only a listed warning can be dismissed' );
+same( $s->dismiss_conflict( 'core-plugin', 'org/SCHOOL' ), true, 'A warning can be dismissed' );
+same( array_column( $s->owner_conflicts(), 'slug' ), array( 'extra-plugin' ), 'A dismissed warning is no longer listed' );
+$call( 'learn_owners', $items );
+same( array_column( $s->owner_conflicts(), 'slug' ), array( 'extra-plugin' ), 'A later read keeps the dismissal' );
+same( catalog_has( $s, 'core-plugin', 'Org/core' ), true, 'The dismissed release is still not served' );
+$newer = rel( 'core-plugin', '99.1.0', 'Org/school', false, '2026-12-01T10:00:00Z' );
+$cache( array( $core, $extra, $school, $newer, $fake_ex ) );
+same( array_column( $s->owner_conflicts(), 'version' ), array( '99.1.0', '0.3.0' ), 'A higher version from that repository brings the warning back' );
+same( $s->set_owner( 'core-plugin', 'Org/school' ), true, 'Moving the owner clears its dismissals' );
 
 // A source that is removed loses its packages; the remaining publisher takes over on the next read.
 $set( 'config', array( 'cache_ttl' => 300, 'repo' => 'Org/extras, Org/school', 'public_repos' => '', 'public_packages' => '' ) );

@@ -215,6 +215,7 @@ final class Panel {
 			'pkgmeta'       => array( __( 'Paketlerin kurulum sihirbazındaki yeri kaydedildi.' ), 'ok' ),
 			'cats'          => array( __( 'Kurulum sihirbazı kategorileri kaydedildi.' ), 'ok' ),
 			'owner'         => array( __( 'Paketin sahibi değiştirildi. Bundan sonra yalnız o depodaki sürümler dağıtılır.' ), 'ok' ),
+			'owner_dismissed' => array( __( 'Uyarı kapatıldı. O depodan daha yüksek bir sürüm çıkarsa yeniden görünür.' ), 'ok' ),
 			'owner_bad'     => array( __( 'Sahip değiştirilemedi: paket adı geçersiz ya da depo kaynak listesinde yok.' ), 'err' ),
 			'georule'       => array( __( 'Ülke erişimi kaydedildi.' ), 'ok' ),
 			'geodb'         => array( __( 'Ülke veritabanı güncellendi.' ), 'ok' ),
@@ -559,6 +560,16 @@ final class Panel {
 				}
 				$this->server_log( 'package owner: ' . $slug . ' -> ' . $repo );
 				$this->redirect( 'owner', array(), 'packages' );
+				return;
+			case 'dismiss_owner':
+				$slug = strtolower( trim( (string) ( $_POST['slug'] ?? '' ) ) );
+				$repo = trim( (string) ( $_POST['repo'] ?? '' ) );
+				if ( ! $this->server->dismiss_conflict( $slug, $repo ) ) {
+					$this->redirect( 'owner_bad', array(), 'packages' );
+					return;
+				}
+				$this->server_log( 'package owner warning dismissed: ' . $slug . ' ' . $repo );
+				$this->redirect( 'owner_dismissed', array(), 'packages' );
 				return;
 			case 'change_password':
 				$p1 = (string) ( $_POST['password'] ?? '' );
@@ -1747,7 +1758,7 @@ var L = <?php echo json_encode( array(
 			<?php if ( $conflicts ) : ?>
 				<div class="banner warn">
 					<b><?php echo __( 'Sahibi olmayan depodan gelen sürümler dağıtılmıyor' ); ?></b>
-					<p class="small"><?php echo __( 'Bir paketi yalnız sahibi depo dağıtır. Aşağıdaki depolar başka bir deponun paketiyle aynı adda sürüm çıkardı; bu sürümler hiçbir siteye gitmez. Paketi o depoya siz taşıdıysanız sahibini değiştirin; taşımadıysanız o depoyu ve yazma yetkisi olanları kontrol edin.' ); ?></p>
+					<p class="small"><?php echo __( 'Bir paketi yalnız sahibi depo dağıtır. Aşağıdaki depolar başka bir deponun paketiyle aynı adda sürüm çıkardı; bu sürümler hiçbir siteye gitmez. Paketi o depoya siz taşıdıysanız sahibini değiştirin. Sahip doğruysa ve bu yalnız eski bir kopyaysa uyarıyı kapatın. Taşımadıysanız o depoyu ve yazma yetkisi olanları kontrol edin.' ); ?></p>
 					<div class="table-wrap"><table>
 						<tr><th><?php echo __( 'Paket' ); ?></th><th><?php echo __( 'Sahibi' ); ?></th><th><?php echo __( 'Dağıtılmayan' ); ?></th><th></th></tr>
 						<?php foreach ( $conflicts as $c ) : ?>
@@ -1755,7 +1766,7 @@ var L = <?php echo json_encode( array(
 								<td><b><?php echo $e( $c['slug'] ); ?></b></td>
 								<td class="small"><?php echo $e( $c['owner'] ); ?></td>
 								<td class="small"><?php echo $e( $c['repo'] ); ?> · <?php echo $e( $c['version'] ); ?> · <?php echo $e( str_replace( 'T', ' ', substr( $c['published_at'], 0, 16 ) ) ); ?></td>
-								<td><form method="post" class="inline" onsubmit="return confirm(<?php echo $e( json_encode( _f( '%1$s paketinin sahibi %2$s olsun mu? Siteler bundan sonra bu paketi yalnız o depodan alır.', $c['slug'], $c['repo'] ), JSON_UNESCAPED_UNICODE ) ); ?>)"><?php echo $this->hidden( 'set_owner' ); ?><input type="hidden" name="slug" value="<?php echo $e( $c['slug'] ); ?>"><input type="hidden" name="repo" value="<?php echo $e( $c['repo'] ); ?>"><button class="btn sec sm"><?php echo __( 'Sahibi bu depo yap' ); ?></button></form></td>
+								<td><form method="post" class="inline" onsubmit="return confirm(<?php echo $e( json_encode( _f( '%1$s paketinin sahibi %2$s olsun mu? Siteler bundan sonra bu paketi yalnız o depodan alır.', $c['slug'], $c['repo'] ), JSON_UNESCAPED_UNICODE ) ); ?>)"><?php echo $this->hidden( 'set_owner' ); ?><input type="hidden" name="slug" value="<?php echo $e( $c['slug'] ); ?>"><input type="hidden" name="repo" value="<?php echo $e( $c['repo'] ); ?>"><button class="btn sec sm"><?php echo __( 'Sahibi bu depo yap' ); ?></button></form> <form method="post" class="inline"><?php echo $this->hidden( 'dismiss_owner' ); ?><input type="hidden" name="slug" value="<?php echo $e( $c['slug'] ); ?>"><input type="hidden" name="repo" value="<?php echo $e( $c['repo'] ); ?>"><button class="btn sec sm" title="<?php echo $e( __( 'Sahip doğru; bu eski kopya GitHub\'da kaldı. Sahip değişmez, sürüm yine dağıtılmaz.' ) ); ?>"><?php echo __( 'Uyarıyı kapat' ); ?></button></form></td>
 							</tr>
 						<?php endforeach; ?>
 					</table></div>

@@ -11,7 +11,7 @@ namespace FLXUpdate;
 
 require_once __DIR__ . '/catalog-meta.php';
 
-const VERSION = '1.25.0';
+const VERSION = '1.25.1';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -2393,6 +2393,7 @@ final class Server {
 				$data    = $this->read_json( $file );
 				$owners  = is_array( $data['owners'] ?? null ) ? $data['owners'] : array();
 				$seen    = is_array( $data['blocked'] ?? null ) ? $data['blocked'] : array();
+				$ignored = is_array( $data['dismissed'] ?? null ) ? $data['dismissed'] : array();
 				$map     = self::resolve_owners( $items, $owners, $this->repo_names() );
 				$changed = false;
 				foreach ( $map as $slug => $repo ) {
@@ -2412,7 +2413,7 @@ final class Server {
 				ksort( $blocked );
 				ksort( $seen );
 				if ( $changed || $blocked !== $seen ) {
-					$this->write_json( $file, array( 'owners' => $owners, 'blocked' => $blocked ) );
+					$this->write_json( $file, array( 'owners' => $owners, 'blocked' => $blocked, 'dismissed' => $ignored ) );
 				}
 				$this->owners = $owners;
 			}
@@ -2457,8 +2458,42 @@ final class Server {
 
 	/** Paneldeki uyarı: önbellekteki listede sahibi olmayan depodan gelen paketler. GitHub'a gitmez. */
 	public function owner_conflicts(): array {
-		$items = (array) ( $this->read_json( $this->data_dir . '/releases.json' )['items'] ?? array() );
-		return self::blocked_releases( $items, self::resolve_owners( $items, $this->owners(), $this->repo_names() ) );
+		$items     = (array) ( $this->read_json( $this->data_dir . '/releases.json' )['items'] ?? array() );
+		$dismissed = (array) ( $this->read_json( $this->owners_file() )['dismissed'] ?? array() );
+		$out       = array();
+		foreach ( self::blocked_releases( $items, self::resolve_owners( $items, $this->owners(), $this->repo_names() ) ) as $b ) {
+			$seen = (string) ( $dismissed[ $b['slug'] . '|' . strtolower( $b['repo'] ) ] ?? '' );
+			// Yoksayılan uyarı, o depodan daha yüksek bir sürüm gelince geri döner.
+			if ( '' !== $seen && version_compare( $b['version'], $seen, '<=' ) ) {
+				continue;
+			}
+			$out[] = $b;
+		}
+		return $out;
+	}
+
+	/**
+	 * Sahibi olmayan depodan gelen eski sürüm uyarısını kapatır (paket taşındı, eski kopya GitHub'da kaldı).
+	 * O depodan daha yüksek bir sürüm çıkarsa uyarı yeniden görünür. Sahip değişmez, sürümler yine dağıtılmaz.
+	 */
+	public function dismiss_conflict( string $slug, string $repo ): bool {
+		foreach ( $this->owner_conflicts() as $b ) {
+			if ( $b['slug'] === $slug && strtolower( $b['repo'] ) === strtolower( $repo ) ) {
+				$file = $this->owners_file();
+				$this->with_lock(
+					$file,
+					function () use ( $file, $b ) {
+						$data                  = $this->read_json( $file );
+						$data['dismissed']     = is_array( $data['dismissed'] ?? null ) ? $data['dismissed'] : array();
+						$data['dismissed'][ $b['slug'] . '|' . strtolower( $b['repo'] ) ] = $b['version'];
+						$this->write_json( $file, $data );
+					}
+				);
+				$this->log( 'owner-dismiss', $slug . ' ' . $b['repo'] . ' ' . $b['version'] );
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -2485,6 +2520,12 @@ final class Server {
 				$data['owners']          = is_array( $data['owners'] ?? null ) ? $data['owners'] : array();
 				$data['owners'][ $slug ] = array( 'repo' => $match, 'at' => time(), 'by' => 'panel' );
 				$data['blocked']         = is_array( $data['blocked'] ?? null ) ? $data['blocked'] : array();
+				$data['dismissed']       = is_array( $data['dismissed'] ?? null ) ? $data['dismissed'] : array();
+				foreach ( array_keys( $data['dismissed'] ) as $k ) {
+					if ( 0 === strpos( (string) $k, $slug . '|' ) ) {
+						unset( $data['dismissed'][ $k ] );
+					}
+				}
 				$this->write_json( $file, $data );
 				$this->owners = $data['owners'];
 			}

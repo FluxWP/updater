@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.25.1
+- Package owner warning: *Make this repository the owner* did work, but it only swapped the two repositories. The package then belonged to the other one, and the old copy left behind on GitHub (which is never deleted) became the "not served" row, so the warning never went away. New **Dismiss warning** button for the case where the owner is already right: the release stays unserved and the owner does not change. The warning comes back if that repository publishes a higher version than the one dismissed. Moving the owner clears the dismissals of that package. Admin API: action `dismiss_owner` (`slug`, `repo`).
+- The warning text now says when to change the owner and when to dismiss.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.
