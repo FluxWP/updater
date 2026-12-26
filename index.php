@@ -11,6 +11,7 @@ require __DIR__ . '/lib/server.php';
 require_once __DIR__ . '/lib/catalog-meta.php';
 require __DIR__ . '/lib/stats.php';
 require __DIR__ . '/lib/geo.php';
+require __DIR__ . '/lib/totp.php';
 require __DIR__ . '/lib/panel.php';
 require __DIR__ . '/lib/admin-api.php';
 require __DIR__ . '/lib/expo.php';

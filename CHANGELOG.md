@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.26.0
+- Two-step sign-in (TOTP, RFC 6238) for /admin. Set it up under /admin › Two-step verification: *Start setup* shows a key (and an `otpauth://` link) for an authenticator app; confirm with the 6-digit code to turn it on. 8 one-time recovery codes are shown once. After that every sign-in asks for a code after the password; a code works once, recovery codes work once each.
+- Wrong codes count toward the same sign-in throttle as wrong passwords. Turning it on or off, or changing the key, ends existing sessions. Turning it off and issuing new recovery codes need the password and a current code.
+- Not available over the admin API (manager keys are separate); `data/settings.json` holds the key, so keep it private as before.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.

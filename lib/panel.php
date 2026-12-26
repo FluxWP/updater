@@ -51,7 +51,7 @@ final class Panel {
 	private $api = null;
 
 	/** API'den çağrılamayan işlemler (oturum, dosya yükleme, yönetici anahtarı üretme). */
-	const API_DENY = array( 'setup', 'login', 'logout', 'geo_upload', 'gen_manager_key', 'gen_ota_key' );
+	const API_DENY = array( 'setup', 'login', 'logout', 'login_2fa', 'totp_start', 'totp_enable', 'totp_disable', 'totp_recovery', 'geo_upload', 'gen_manager_key', 'gen_ota_key' );
 
 	public function __construct( Server $server, array $config ) {
 		$this->server   = $server;
@@ -142,6 +142,10 @@ final class Panel {
 				$this->do_login();
 				return;
 			}
+			if ( 'login_2fa' === $action ) {
+				$this->do_login_2fa();
+				return;
+			}
 			$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
 			return;
 		}
@@ -207,6 +211,7 @@ final class Panel {
 			'noclient'      => array( __( 'Bu siteye anahtar verilemedi: kayıt yok ya da sitede Flux Setup (veya Flux Updater 1.7.0+) yok.' ), 'err' ),
 			'flushed'       => array( __( 'Paket listesi GitHub\'dan yeniden okundu.' ), 'ok' ),
 			'pw'            => array( __( 'Parola değiştirildi.' ), 'ok' ),
+			'totp_off'      => array( __( 'İki adımlı doğrulama kapatıldı.' ), 'ok' ),
 			'webhook'       => array( __( 'Webhook secret üretildi. GitHub\'a eklemeyi unutmayın.' ), 'ok' ),
 			'webhook_saved' => array( __( 'Webhook secret kaydedildi.' ), 'ok' ),
 			'zips'          => array( __( 'Dosya saklama ayarı kaydedildi.' ), 'ok' ),
@@ -560,6 +565,71 @@ final class Panel {
 				$this->server_log( 'package owner: ' . $slug . ' -> ' . $repo );
 				$this->redirect( 'owner', array(), 'packages' );
 				return;
+			case 'totp_start':
+				if ( '' === $this->totp_secret() ) {
+					Settings::update( $this->data_dir, array( 'totp_pending' => Totp::generate_secret() ) );
+				}
+				$this->redirect( '', array(), 'twofa' );
+				return;
+
+			case 'totp_enable':
+				$pending = (string) ( Settings::load( $this->data_dir )['totp_pending'] ?? '' );
+				$retry   = $this->server->auth_throttle( 'login', false );
+				$hit     = ( '' !== $pending && 0 === $retry ) ? Totp::verify( $pending, (string) ( $_POST['code'] ?? '' ) ) : 0;
+				if ( ! $hit ) {
+					$this->server->auth_throttle( 'login', true );
+					$this->notice( __( 'Kod hatalı. Uygulamadaki güncel 6 haneli kodu girin.' ), 'err' );
+					$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ) );
+					return;
+				}
+				$codes = Totp::recovery_codes();
+				Settings::update(
+					$this->data_dir,
+					array(
+						'totp'         => array(
+							'secret'   => $pending,
+							'last'     => $hit,
+							'recovery' => array_map( array( Totp::class, 'recovery_hash' ), $codes ),
+						),
+						'totp_pending' => null,
+					)
+				);
+				$this->server_log( '2fa enabled' );
+				$this->login_as( $this->admin_user() );
+				$this->notice( __( 'İki adımlı doğrulama açıldı. Kurtarma kodlarını şimdi kaydedin.' ) );
+				$this->page( __( 'Kurtarma kodları' ), array( $this, 'view_recovery' ), array( 'codes' => $codes ) );
+				return;
+
+			case 'totp_recovery':
+			case 'totp_disable':
+				if ( '' === $this->totp_secret() ) {
+					$this->redirect();
+					return;
+				}
+				if ( ! $this->password_ok( (string) ( $_POST['password'] ?? '' ) ) || ! $this->totp_check( (string) ( $_POST['code'] ?? '' ) ) ) {
+					$this->server->auth_throttle( 'login', true );
+					$this->notice( __( 'Parola ya da kod hatalı.' ), 'err' );
+					$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ) );
+					return;
+				}
+				if ( 'totp_disable' === $action ) {
+					Settings::update( $this->data_dir, array( 'totp' => null, 'totp_pending' => null ) );
+					$this->server_log( '2fa disabled' );
+					$this->login_as( $this->admin_user() );
+					$this->redirect( 'totp_off' );
+					return;
+				}
+				$codes = Totp::recovery_codes();
+				Settings::modify(
+					$this->data_dir,
+					static function ( array $d ) use ( $codes ) {
+						$d['totp']['recovery'] = array_map( array( Totp::class, 'recovery_hash' ), $codes );
+						return $d;
+					}
+				);
+				$this->page( __( 'Kurtarma kodları' ), array( $this, 'view_recovery' ), array( 'codes' => $codes ) );
+				return;
+
 			case 'change_password':
 				$p1 = (string) ( $_POST['password'] ?? '' );
 				if ( strlen( $p1 ) < 10 || $p1 !== (string) ( $_POST['password2'] ?? '' ) ) {
@@ -739,24 +809,126 @@ final class Panel {
 			return;
 		}
 		$user = (string) ( $_POST['user'] ?? '' );
-		$pass = (string) ( $_POST['password'] ?? '' );
-		$hash = (string) $this->config['admin_password_hash'];
-		$ok   = '' !== $hash ? password_verify( $pass, $hash ) : hash_equals( (string) $this->config['admin_password'], $pass );
+		$ok   = $this->password_ok( (string) ( $_POST['password'] ?? '' ) );
 		if ( ! $ok || ! hash_equals( $this->admin_user(), $user ) ) {
+			$this->login_failed();
+			return;
+		}
+		if ( '' !== $this->totp_secret() ) {
+			$this->page( __( 'Giriş' ), array( $this, 'view_login_2fa' ), array( 'tok' => $this->pending_token( $user ) ) );
+			return;
+		}
+		$this->login_as( $user );
+		$this->redirect();
+	}
+
+	/** İkinci adım: parola doğru, şimdi uygulamadaki kod (ya da kurtarma kodu). */
+	private function do_login_2fa(): void {
+		$retry = $this->server->auth_throttle( 'login', false );
+		if ( $retry > 0 ) {
+			http_response_code( 429 );
+			header( 'Retry-After: ' . $retry );
+			$this->notice( __( 'Çok fazla başarısız giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' ), 'err' );
+			$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
+			return;
+		}
+		$tok  = (string) ( $_POST['tok'] ?? '' );
+		$user = $this->pending_user( $tok );
+		if ( '' === $user || '' === $this->totp_secret() ) {
+			$this->notice( __( 'Oturum süresi doldu, tekrar deneyin.' ), 'err' );
+			$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
+			return;
+		}
+		if ( ! $this->totp_check( (string) ( $_POST['code'] ?? '' ) ) ) {
 			$retry = $this->server->auth_throttle( 'login', true );
 			if ( $retry > 0 ) {
 				http_response_code( 429 );
 				header( 'Retry-After: ' . $retry );
 				$this->notice( __( 'Çok fazla başarısız giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' ), 'err' );
-			} else {
-				http_response_code( 401 );
-				$this->notice( __( 'Kullanıcı adı veya parola hatalı.' ), 'err' );
+				$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
+				return;
 			}
-			$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
+			http_response_code( 401 );
+			$this->notice( __( 'Kod hatalı.' ), 'err' );
+			$this->page( __( 'Giriş' ), array( $this, 'view_login_2fa' ), array( 'tok' => $tok ) );
 			return;
 		}
 		$this->login_as( $user );
 		$this->redirect();
+	}
+
+	private function login_failed(): void {
+		$retry = $this->server->auth_throttle( 'login', true );
+		if ( $retry > 0 ) {
+			http_response_code( 429 );
+			header( 'Retry-After: ' . $retry );
+			$this->notice( __( 'Çok fazla başarısız giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' ), 'err' );
+		} else {
+			http_response_code( 401 );
+			$this->notice( __( 'Kullanıcı adı veya parola hatalı.' ), 'err' );
+		}
+		$this->page( __( 'Giriş' ), array( $this, 'view_login' ) );
+	}
+
+	private function password_ok( string $pass ): bool {
+		$hash = (string) $this->config['admin_password_hash'];
+		return '' !== $hash ? password_verify( $pass, $hash ) : hash_equals( (string) $this->config['admin_password'], $pass );
+	}
+
+	/** Etkin TOTP gizli anahtarı ('' = kapalı). */
+	private function totp_secret(): string {
+		$t = Settings::load( $this->data_dir )['totp'] ?? null;
+		return is_array( $t ) ? (string) ( $t['secret'] ?? '' ) : '';
+	}
+
+	/** Kodu doğrular ve harcar: TOTP bir kez geçer, kurtarma kodu tek kullanımlıktır. */
+	private function totp_check( string $input ): bool {
+		$ok = false;
+		Settings::modify(
+			$this->data_dir,
+			static function ( array $d ) use ( $input, &$ok ) {
+				$t = $d['totp'] ?? null;
+				if ( ! is_array( $t ) || '' === (string) ( $t['secret'] ?? '' ) ) {
+					return null;
+				}
+				$hit = Totp::verify( (string) $t['secret'], $input, (int) ( $t['last'] ?? 0 ) );
+				if ( $hit ) {
+					$d['totp']['last'] = $hit;
+					$ok                = true;
+					return $d;
+				}
+				$h = Totp::recovery_hash( $input );
+				foreach ( (array) ( $t['recovery'] ?? array() ) as $i => $stored ) {
+					if ( strlen( $h ) === 64 && hash_equals( (string) $stored, $h ) && strlen( preg_replace( '/[^a-z0-9]/i', '', $input ) ) === 10 ) {
+						unset( $d['totp']['recovery'][ $i ] );
+						$d['totp']['recovery'] = array_values( $d['totp']['recovery'] );
+						$ok                    = true;
+						return $d;
+					}
+				}
+				return null;
+			}
+		);
+		return $ok;
+	}
+
+	/** Parola doğru, kod bekleniyor: 5 dakikalık imzalı jeton (oturum değil). */
+	private function pending_token( string $user ): string {
+		$val = base64_encode( $user ) . '.' . ( time() + 300 );
+		return $val . '.' . $this->sign( '2fa|' . $val );
+	}
+
+	private function pending_user( string $tok ): string {
+		$parts = explode( '.', $tok );
+		if ( 3 !== count( $parts ) ) {
+			return '';
+		}
+		list( $u, $exp, $sig ) = $parts;
+		if ( (int) $exp < time() || ! hash_equals( $this->sign( '2fa|' . $u . '.' . $exp ), $sig ) ) {
+			return '';
+		}
+		$user = (string) base64_decode( $u );
+		return hash_equals( $this->admin_user(), $user ) ? $user : '';
 	}
 
 	private function secret(): string {
@@ -771,7 +943,7 @@ final class Panel {
 
 	/** İmza parolaya bağlı: parola değişince eski oturumlar düşer. */
 	private function sign( string $payload ): string {
-		$pw = (string) $this->config['admin_password_hash'] . (string) $this->config['admin_password'];
+		$pw = (string) $this->config['admin_password_hash'] . (string) $this->config['admin_password'] . $this->totp_secret();
 		return hash_hmac( 'sha256', $payload . '|' . substr( hash( 'sha256', $pw ), 0, 16 ), $this->secret() );
 	}
 
@@ -1515,6 +1687,71 @@ var L = <?php echo json_encode( array(
 		<?php
 	}
 
+	public function view_login_2fa( array $args ): void {
+		?>
+		<div class="card" style="max-width:400px">
+			<h2><?php echo __( 'İki adımlı doğrulama' ); ?></h2>
+			<form method="post" autocomplete="off">
+				<input type="hidden" name="action" value="login_2fa">
+				<input type="hidden" name="tok" value="<?php echo self::e( (string) $args['tok'] ); ?>">
+				<label><?php echo __( 'Doğrulama uygulamasındaki 6 haneli kod' ); ?></label>
+				<input type="text" name="code" required autofocus inputmode="numeric" autocomplete="one-time-code" maxlength="20" style="letter-spacing:.2em">
+				<p class="small muted"><?php echo __( 'Telefonunuz yoksa kurtarma kodlarından birini yazın (xxxxx-xxxxx).' ); ?></p>
+				<?php echo $this->lang_field(); ?>
+				<p><button class="btn"><?php echo __( 'Doğrula' ); ?></button></p>
+			</form>
+		</div>
+		<?php
+	}
+
+	public function view_recovery( array $args ): void {
+		?>
+		<div class="card" style="max-width:520px">
+			<h2><?php echo __( 'Kurtarma kodları' ); ?></h2>
+			<p class="small"><?php echo __( 'Telefonunuza erişemezseniz bu kodlardan biriyle girersiniz. Her kod bir kez çalışır. Bu liste yalnız şimdi gösterilir; güvenli bir yere kaydedin.' ); ?></p>
+			<pre style="font-size:16px;line-height:1.8;background:#f4f7f5;padding:12px;border-radius:6px"><?php echo self::e( implode( "\n", $args['codes'] ) ); ?></pre>
+			<p><a class="btn" href="/admin"><?php echo __( 'Kaydettim' ); ?></a></p>
+		</div>
+		<?php
+	}
+
+	private function view_twofa(): void {
+		$e       = array( __CLASS__, 'e' );
+		$secret  = $this->totp_secret();
+		$pending = (string) ( Settings::load( $this->data_dir )['totp_pending'] ?? '' );
+		$left    = count( (array) ( Settings::load( $this->data_dir )['totp']['recovery'] ?? array() ) );
+		?>
+		<div class="card" id="twofa">
+			<h2><?php echo __( 'İki adımlı doğrulama' ); ?></h2>
+			<?php if ( '' !== $secret ) : ?>
+				<p><span class="pill ok"><?php echo __( 'Açık' ); ?></span> <span class="small muted"><?php echo $e( _f( 'Kalan kurtarma kodu: %d', $left ) ); ?></span></p>
+				<p class="small muted"><?php echo __( 'Kapatmak ya da yeni kurtarma kodları almak için parolanızı ve güncel bir kodu girin.' ); ?></p>
+				<form method="post" autocomplete="off">
+					<input type="hidden" name="action" value="totp_disable"><input type="hidden" name="csrf" value="<?php echo $e( $this->csrf() ); ?>">
+					<label><?php echo __( 'Parola' ); ?></label><input type="password" name="password" required autocomplete="current-password">
+					<label><?php echo __( 'Kod' ); ?></label><input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code">
+					<p class="row">
+						<button class="btn sec sm"><?php echo __( 'Kapat' ); ?></button>
+						<button class="btn sec sm" name="action" value="totp_recovery"><?php echo __( 'Yeni kurtarma kodları' ); ?></button>
+					</p>
+				</form>
+			<?php elseif ( '' !== $pending ) : ?>
+				<p class="small"><?php echo __( 'Doğrulama uygulamanızda (Google Authenticator, Authy, 1Password…) elle yeni hesap ekleyin, "zamana dayalı" anahtarı girin:' ); ?></p>
+				<p><code style="font-size:16px;letter-spacing:.08em;user-select:all"><?php echo $e( trim( chunk_split( $pending, 4, ' ' ) ) ); ?></code></p>
+				<p class="small muted"><?php echo __( 'Ya da bu bağlantıyı doğrulama uygulamasına açın:' ); ?> <code style="word-break:break-all;user-select:all"><?php echo $e( Totp::uri( $pending, $this->admin_user(), 'Flux Update Server' ) ); ?></code></p>
+				<form method="post" autocomplete="off">
+					<?php echo $this->hidden( 'totp_enable' ); ?>
+					<label><?php echo __( 'Uygulamadaki 6 haneli kod' ); ?></label><input type="text" name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+					<p><button class="btn sm"><?php echo __( 'Doğrula ve aç' ); ?></button></p>
+				</form>
+			<?php else : ?>
+				<p class="small muted"><?php echo __( 'Girişte parolaya ek olarak telefondaki doğrulama uygulamasından 6 haneli kod istenir.' ); ?></p>
+				<form method="post"><?php echo $this->hidden( 'totp_start' ); ?><button class="btn sec sm"><?php echo __( 'Kurulumu başlat' ); ?></button></form>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
 	public function view_dashboard( array $args ): void {
 		$e        = array( __CLASS__, 'e' );
 		$token    = (string) $this->config['github_token'];
@@ -1860,6 +2097,7 @@ var L = <?php echo json_encode( array(
 				</form>
 			</div>
 		</div>
+		<?php $this->view_twofa(); ?>
 		<?php $this->view_announcements(); ?>
 		<?php $this->view_manager_keys( $args ); ?>
 		<?php $this->view_ota( $args ); ?>
