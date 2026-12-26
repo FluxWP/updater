@@ -606,9 +606,16 @@ final class Panel {
 					$this->redirect();
 					return;
 				}
-				if ( ! $this->password_ok( (string) ( $_POST['password'] ?? '' ) ) || ! $this->totp_check( (string) ( $_POST['code'] ?? '' ) ) ) {
-					$this->server->auth_throttle( 'login', true );
-					$this->notice( __( 'Parola ya da kod hatalı.' ), 'err' );
+				$retry = $this->server->auth_throttle( 'login', false );
+				if ( $retry > 0 || ! $this->password_ok( (string) ( $_POST['password'] ?? '' ) ) || ! $this->totp_check( (string) ( $_POST['code'] ?? '' ) ) ) {
+					if ( $retry > 0 ) {
+						http_response_code( 429 );
+						header( 'Retry-After: ' . $retry );
+						$this->notice( __( 'Çok fazla başarısız giriş denemesi. Lütfen biraz bekleyip tekrar deneyin.' ), 'err' );
+					} else {
+						$this->server->auth_throttle( 'login', true );
+						$this->notice( __( 'Parola ya da kod hatalı.' ), 'err' );
+					}
 					$this->page( __( 'Panel' ), array( $this, 'view_dashboard' ) );
 					return;
 				}
