@@ -284,6 +284,7 @@ final class AdminApi {
 				'hash'      => (string) $hash,
 				'name'      => (string) ( $conf['name'] ?? '' ),
 				'packages'  => $conf['packages'] ?? array(),
+				'explicit_packages' => ! empty( $conf['explicit_packages'] ),
 				'repos'     => array_values( (array) ( $conf['repos'] ?? array() ) ),
 				'channel'   => 'beta' === ( $conf['channel'] ?? '' ) ? 'beta' : 'stable',
 				'active'    => ! isset( $conf['active'] ) || (bool) $conf['active'],
@@ -398,6 +399,7 @@ final class AdminApi {
 		$off  = isset( $found['active'] ) && ! $found['active'];
 		$site = array(
 			'packages' => $found['packages'] ?? array(),
+			'explicit_packages' => ! empty( $found['explicit_packages'] ),
 			'repos'    => (array) ( $found['repos'] ?? array() ),
 			'channel'  => ( $found['channel'] ?? 'stable' ) === 'beta' ? 'beta' : 'stable',
 			'anon'     => $off,
