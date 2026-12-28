@@ -872,6 +872,7 @@ final class Panel {
 		$sites[ $hash ] = array(
 			'name'     => mb_substr( $name, 0, 80 ),
 			'packages' => $this->packages_from_post(),
+			'explicit_packages' => ! empty( $_POST['explicit_packages'] ),
 			'repos'    => $this->repos_from_post(),
 			'channel'  => 'beta' === ( $_POST['channel'] ?? '' ) ? 'beta' : 'stable',
 			'active'   => true,
@@ -891,6 +892,10 @@ final class Panel {
 				$sites[ $hash ]['name'] = mb_substr( $name, 0, 80 );
 			}
 			$sites[ $hash ]['packages'] = $this->packages_from_post();
+			// Ordinary panel edits must not reset the connected site's public package policy.
+			if ( isset( $_POST['explicit_packages'] ) ) {
+				$sites[ $hash ]['explicit_packages'] = ! empty( $_POST['explicit_packages'] );
+			}
 			$sites[ $hash ]['repos']    = $this->repos_from_post();
 			$sites[ $hash ]['channel']  = 'beta' === ( $_POST['channel'] ?? '' ) ? 'beta' : 'stable';
 			Settings::update( $this->data_dir, array( 'sites' => $sites ) );
@@ -1153,7 +1158,7 @@ final class Panel {
 			if ( ! $r && in_array( $slug, self::UPDATER_SLUGS, true ) ) {
 				continue; // Her seçime kendiliğinden eklenir; katalogda yoksa gösterme.
 			}
-			if ( $r && in_array( strtolower( (string) ( $r['repo'] ?? '' ) ), $in, true ) ) {
+			if ( $r && ( empty( $conf['explicit_packages'] ) || ! $this->server->is_public( $r ) ) && in_array( strtolower( (string) ( $r['repo'] ?? '' ) ), $in, true ) ) {
 				continue;
 			}
 			$parts[] = self::e( $r['name'] ?? $slug );
@@ -1717,7 +1722,7 @@ var L = <?php echo json_encode( array(
 										<?php echo $this->hidden( 'update_site' ); ?>
 										<input type="hidden" name="hash" value="<?php echo $e( $hash ); ?>">
 										<label><?php echo __( 'Ad' ); ?></label><input type="text" name="name" value="<?php echo $e( $conf['name'] ?? '' ); ?>">
-										<?php $this->packages_field( $catalog, $conf['packages'] ?? array(), (array) ( $conf['repos'] ?? array() ) ); ?>
+										<?php $this->packages_field( $catalog, $conf['packages'] ?? array(), (array) ( $conf['repos'] ?? array() ), ! empty( $conf['explicit_packages'] ) ); ?>
 										<label><?php echo __( 'Kanal' ); ?></label>
 										<select name="channel"><option value="stable"><?php echo __( 'Kararlı' ); ?></option><option value="beta" <?php echo 'beta' === ( $conf['channel'] ?? '' ) ? 'selected' : ''; ?>><?php echo __( 'Beta dahil' ); ?></option></select>
 										<p><button class="btn sm"><?php echo __( 'Kaydet' ); ?></button></p>
@@ -2851,7 +2856,7 @@ var L = <?php echo json_encode( array(
 	 * Private erişim: "tümü" ya da seçim. Seçimde her private depo için "depodaki tümü"
 	 * (sonradan eklenen paketler dahil) ve depo altında tek tek paketler.
 	 */
-	private function packages_field( array $catalog, $current, array $repos = array() ): void {
+	private function packages_field( array $catalog, $current, array $repos = array(), bool $explicit = false ): void {
 		$all    = '*' === $current;
 		$sel    = $all ? array() : (array) $current;
 		$rsel   = array_map( 'strtolower', $repos );
@@ -2860,7 +2865,12 @@ var L = <?php echo json_encode( array(
 		foreach ( $this->server->private_repos() as $r ) {
 			$groups[ strtolower( $r ) ] = array( 'repo' => $r, 'items' => array() );
 		}
+		$public = array();
 		foreach ( $catalog as $slug => $r ) {
+			if ( $explicit && $this->server->is_public( $r ) ) {
+				$public[ $slug ] = $r;
+				continue;
+			}
 			if ( ! empty( $r['public'] ) ) {
 				continue;
 			}
@@ -2871,12 +2881,23 @@ var L = <?php echo json_encode( array(
 			$groups[ $k ]['items'][ $slug ] = $r;
 		}
 		?>
-		<label><?php echo __( 'Private erişim' ); ?> <span class="muted small"><?php echo __( '(public paketler her siteye açık)' ); ?></span></label>
+		<label><?php if ( $explicit ) { echo __( 'Seçilen depolar ve paketler' ); } else { echo __( 'Private erişim' ) . ' ' . __( '(public paketler her siteye açık)' ); } ?></label>
 		<select name="scope" onchange="document.getElementById('<?php echo self::e( $id ); ?>').style.display=this.value==='all'?'none':'block'">
 			<option value="all" <?php echo $all ? 'selected' : ''; ?>><?php echo __( 'Tüm private paketler (yeni eklenenler dahil)' ); ?></option>
 			<option value="some" <?php echo $all ? '' : 'selected'; ?>><?php echo __( 'Seçilen depolar ve paketler' ); ?></option>
 		</select>
 		<div class="scope" id="<?php echo self::e( $id ); ?>" style="display:<?php echo $all ? 'none' : 'block'; ?>">
+			<?php if ( $public ) : ?>
+				<fieldset class="repo-grp">
+					<b><?php echo __( 'Herkese açık paketler' ); ?></b>
+					<div class="checks">
+						<?php foreach ( $public as $slug => $r ) : ?>
+							<?php $locked = in_array( $slug, self::UPDATER_SLUGS, true ); ?>
+							<label><input type="checkbox" name="packages[]" value="<?php echo self::e( $slug ); ?>" <?php echo $locked || in_array( $slug, $sel, true ) ? 'checked' : ''; ?> <?php echo $locked ? 'disabled' : ''; ?>> <?php echo self::e( $r['name'] ); ?></label>
+						<?php endforeach; ?>
+					</div>
+				</fieldset>
+			<?php endif; ?>
 			<?php if ( ! $groups ) : ?>
 				<p class="small muted"><?php echo __( 'Private depo yok.' ); ?></p>
 			<?php endif; ?>
@@ -2913,6 +2934,7 @@ var L = <?php echo json_encode( array(
 		$off     = isset( $found['active'] ) && ! $found['active'];
 		$site    = array(
 			'packages' => $found['packages'] ?? array(),
+			'explicit_packages' => ! empty( $found['explicit_packages'] ),
 			'repos'    => (array) ( $found['repos'] ?? array() ),
 			'channel'  => ( $found['channel'] ?? 'stable' ) === 'beta' ? 'beta' : 'stable',
 			'anon'     => $off,

@@ -84,6 +84,35 @@ try {
 	$stored = Settings::load( $dir )['sites'][ hash( 'sha256', (string) ( $limited['data']['new_key'] ?? '' ) ) ] ?? null;
 	same( is_array( $stored ) ? $stored['packages'] : null, array( 'flx-setup' ), 'A new key without a scope must not receive every private package' );
 
+	// Cloud can opt in to an explicit catalog without changing normal keys or anonymous downloads.
+	list( $code, $cloud ) = call( $dir, 'POST', 'action', $key, array( 'action' => 'add_site', 'name' => 'Cloud', 'explicit_packages' => true, 'packages' => array( 'flx-seo' ) ) );
+	$cloud_key = $cloud['data']['new_key'];
+	$cloud_hash = hash( 'sha256', $cloud_key );
+	$config = load_config( $dir );
+	$config['public_packages'] = 'flx-seo,flx-mail';
+	$server = new Server( $config );
+	$_SERVER['HTTP_X_FLUXWP_SITE_KEY'] = $cloud_key;
+	$auth = new ReflectionMethod( $server, 'auth_site' );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$auth->setAccessible( true );
+	}
+	$site = $auth->invoke( $server );
+	unset( $_SERVER['HTTP_X_FLUXWP_SITE_KEY'] );
+	$mail = array( 'slug' => 'flx-mail', 'repo' => 'Org/Tools' );
+	same( $server->can_see( $site, $mail ), false, 'Unchecked public packages stay out of a Cloud catalog' );
+	same( $server->can_see( $site, array( 'slug' => 'flx-seo' ) ), true, 'Selected public package included' );
+	same( $server->can_see( $site, array( 'slug' => 'flx-setup' ) ), true, 'Setup retained' );
+	same( $server->can_see( $stored, $mail ), true, 'Traditional keys keep public packages' );
+	same( $server->can_see( array( 'anon' => true ), $mail ), true, 'Public downloads remain available' );
+	same( $server->can_see( $site, array( 'slug' => 'flx-paid' ) ), false, 'Unselected private package excluded' );
+	call( $dir, 'POST', 'action', $key, array( 'action' => 'update_site', 'hash' => $cloud_hash, 'packages' => array( 'flx-mail' ) ) );
+	$updated = Settings::load( $dir )['sites'][ $cloud_hash ];
+	same( $server->can_see( $updated, array( 'slug' => 'flx-seo' ) ), false, 'Updating a Cloud key retains its policy' );
+	same( $server->can_see( $updated, $mail ), true, 'Update changes selection' );
+	$old_hash = hash( 'sha256', $limited['data']['new_key'] );
+	call( $dir, 'POST', 'action', $key, array( 'action' => 'update_site', 'hash' => $old_hash, 'explicit_packages' => true ) );
+	same( $server->can_see( Settings::load( $dir )['sites'][ $old_hash ], $mail ), false, 'Existing keys can opt in' );
+
 	list( $code, $gen ) = call( $dir, 'POST', 'action', $key, array( 'action' => 'gen_webhook' ) );
 	$once = (string) ( $gen['data']['new_webhook_secret'] ?? '' );
 	same( 1 === preg_match( '/^[a-f0-9]{48}$/', $once ), true, 'Generating a webhook secret returns it once' );

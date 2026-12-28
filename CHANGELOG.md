@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.26.0
+- Flux Cloud can set `explicit_packages` on a site key to limit its catalog and updates to selected public packages. Private repository grants still include future private releases. Existing keys and anonymous public downloads keep their current behavior.
+- The admin API, panel and key previews preserve the selection when a site is edited.
+
 ## 1.25.0
 - Adding a package no longer needs a server update. Its setup wizard placement comes with the release: the `flx-meta` note may carry `category`, `order` and `rec`, written by the release workflow from the plugin header lines `Flux Category:`, `Flux Order:` and `Flux Recommended:`. Order of precedence: /admin › Packages > release header > the old built-in table (kept only for releases without the header, no longer extended) > Other.
 - /admin › Packages saves only the values that differ from the release, so a later header change is not masked by an old panel save.

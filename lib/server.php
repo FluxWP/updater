@@ -11,7 +11,7 @@ namespace FLXUpdate;
 
 require_once __DIR__ . '/catalog-meta.php';
 
-const VERSION = '1.25.0';
+const VERSION = '1.26.0';
 const DAY_SECONDS = 86400;
 
 class HttpError extends \Exception {
@@ -1643,6 +1643,7 @@ final class Server {
 					'hash'     => $hash,
 					'name'     => (string) ( $conf['name'] ?? 'Site' ),
 					'packages' => $conf['packages'] ?? array(),
+					'explicit_packages' => ! empty( $conf['explicit_packages'] ),
 					'repos'    => (array) ( $conf['repos'] ?? array() ),
 					'channel'  => ( $conf['channel'] ?? 'stable' ) === 'beta' ? 'beta' : 'stable',
 					'pending'  => ! empty( $conf['pending'] ),
@@ -1686,12 +1687,21 @@ final class Server {
 		return is_array( $packages ) && in_array( (string) $release['slug'], $packages, true );
 	}
 
-	/** Public depodaki paket herkese; private depodaki yalnız izinli anahtara. Panelde kapatılan paket kimseye. */
+	/** Kapalı paketler herkesten gizlenir. Cloud anahtarları herkese açık paketleri de tek tek seçebilir. */
 	public function can_see( array $site, array $release ): bool {
 		if ( CatalogMeta::off( $this->config, (string) ( $release['slug'] ?? '' ) ) ) {
 			return false;
 		}
-		return $this->is_public( $release ) || $this->site_allows( $site, $release );
+		// A connected site's catalog can opt out of automatic public packages. Anonymous
+		// downloads and ordinary manager keys retain the server's public catalog.
+		if ( ! $this->is_public( $release ) ) {
+			return $this->site_allows( $site, $release );
+		}
+		if ( empty( $site['explicit_packages'] ) || ! empty( $site['anon'] ) ) {
+			return true;
+		}
+		$packages = $site['packages'] ?? array();
+		return '*' === $packages || in_array( $release['slug'], (array) $packages, true );
 	}
 
 	/* ------------------------------------------------------------------ */
